@@ -63,6 +63,39 @@ export function beoordeelUrl(href: string): UrlOordeel {
   return { ok: true, url: u };
 }
 
+export type ContactOordeel =
+  | { ok: true; doel: string; soort: 'tel' | 'mailto' }
+  | { ok: false; reden: string };
+
+/**
+ * Bel- of maillink geschikt maken als trackingbestemming.
+ * tel: alleen cijfers (met optioneel + vooraan), scheidingstekens worden verwijderd; mailto: moet een geldig adres hebben.
+ */
+export function beoordeelContact(href: string): ContactOordeel {
+  const ruw = href.trim();
+  if (ruw.length > 512 || /[\u0000-\u001f\u007f<>"]/.test(ruw)) return { ok: false, reden: 'contact_ongeldig' };
+  const tel = ruw.match(/^tel:(.*)$/i);
+  if (tel) {
+    let nr: string;
+    try { nr = decodeURIComponent(tel[1]); } catch { return { ok: false, reden: 'contact_ongeldig' }; }
+    nr = nr.replace(/[\s().\-\/]/g, '');
+    if (!/^\+?[0-9]{3,15}$/.test(nr)) return { ok: false, reden: 'tel_ongeldig' };
+    return { ok: true, doel: `tel:${nr}`, soort: 'tel' };
+  }
+  const mail = ruw.match(/^mailto:([^?]*)(\?.*)?$/i);
+  if (mail) {
+    let adres: string;
+    try { adres = decodeURIComponent(mail[1]).trim(); } catch { return { ok: false, reden: 'contact_ongeldig' }; }
+    if (!/^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$/.test(adres)) return { ok: false, reden: 'mailto_ongeldig' };
+    return { ok: true, doel: `mailto:${adres.toLowerCase()}${mail[2] ?? ''}`, soort: 'mailto' };
+  }
+  return { ok: false, reden: 'geen_contact' };
+}
+
+export function isContactDoel(doel: string): boolean {
+  return /^(tel|mailto):/i.test(doel);
+}
+
 export function hostVan(u: URL): string {
   return u.hostname.toLowerCase().replace(/^www\./, '');
 }

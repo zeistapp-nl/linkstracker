@@ -35,6 +35,11 @@ export const config = {
   publiekDomein: (process.env.PUBLIEK_DOMEIN ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''),
   rateLimitRedirect: num('RATE_LIMIT_REDIRECT_PER_MIN', 300),
   rateLimitApi: num('RATE_LIMIT_API_PER_MIN', 600),
+  // Bel- en mailknoppen (tel:/mailto:) ook via een trackinglink laten lopen. Standaard uit; aanzetten met CONTACT_TRACKEN=aan.
+  // Bij elke aanroep gelezen, zodat terugzetten alleen een variabele kost.
+  get contactTracken(): boolean {
+    return (process.env.CONTACT_TRACKEN ?? '').trim().toLowerCase() === 'aan';
+  },
 };
 
 export const BRONNEN = ['app', 'nieuwsbrief', 'social', 'campagne', 'web'] as const;

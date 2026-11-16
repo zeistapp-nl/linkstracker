@@ -176,3 +176,36 @@ test('voorlopige sleutel omkoppelen naar echt CMS-item behoudt link-id\'s', asyn
   const r2 = await rewrite(o, { ...basis, cms_item_id: '32300001', html });
   assert.equal(r2.json.nieuw, 0);
 });
+
+test('bel- en maillinks worden getrackt als CONTACT_TRACKEN=aan, zonder target toe te voegen', async () => {
+  process.env.CONTACT_TRACKEN = 'aan';
+  try {
+    const html = `<a href="tel:030 692 3677" data-pb-link="phone">Bellen</a> <a href="mailto:Info@Praktijk.nl">Mail</a>
+      <a href="tel:abc">Fout</a> <a href="https://site.nl">Web</a> <a href="tel:0306923677">Nog eens</a>`;
+    const r = await rewrite(o, { ...basis, cms_item_id: 'contact', html });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.gewijzigd, 4);
+    const bel = r.json.links.find((l: { label: string }) => l.label === 'Bellen');
+    assert.equal(bel.doel_url, 'tel:0306923677');
+    const nog = r.json.links.find((l: { label: string }) => l.label === 'Nog eens');
+    assert.notEqual(nog.id, bel.id, 'tweede belknop met hetzelfde nummer krijgt een eigen volgnummer');
+    assert.equal(r.json.links.find((l: { label: string }) => l.label === 'Mail').doel_url, 'mailto:info@praktijk.nl');
+    assert.ok(r.json.html.includes('href="tel:abc"'), 'ongeldig nummer blijft ongemoeid');
+    assert.match(r.json.html, new RegExp(`<a href="https://go.zeistapp.nl/r/${bel.id}" data-pb-link="phone">Bellen</a>`));
+    const red = await o.app.inject({ method: 'GET', url: `/r/${bel.id}`, headers: { host: 'go.zeistapp.nl', 'user-agent': 'Mozilla/5.0 (iPhone)' } });
+    assert.equal(red.statusCode, 302);
+    assert.equal(red.headers.location, 'tel:0306923677');
+    // Opnieuw verwerken van de herschreven pagina verandert niets
+    const r2 = await rewrite(o, { ...basis, cms_item_id: 'contact', html: r.json.html });
+    assert.equal(r2.json.gewijzigd, 0);
+  } finally {
+    delete process.env.CONTACT_TRACKEN;
+  }
+});
+
+test('zonder CONTACT_TRACKEN blijven bel- en maillinks ongemoeid', async () => {
+  const html = `<a href="tel:0306923677">Bellen</a> <a href="mailto:a@b.nl">Mail</a>`;
+  const r = await rewrite(o, { ...basis, cms_item_id: 'contact-uit', html });
+  assert.equal(r.json.gewijzigd, 0);
+  assert.equal(r.json.html, html);
+});

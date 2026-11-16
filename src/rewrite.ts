@@ -3,7 +3,7 @@ import type { Pool } from './db.js';
 import type { Cache, AppInfo } from './cache.js';
 import { config, normaliseerBron } from './config.js';
 import { vindLinks, vervangHrefs, alleenHrefsGewijzigd } from './html.js';
-import { beoordeelUrl, sleutelUrl, metUtm, slugCampagne, hostVan } from './url.js';
+import { beoordeelUrl, beoordeelContact, sleutelUrl, metUtm, slugCampagne, hostVan } from './url.js';
 
 const ALFABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
 export function nieuwId(): string {
@@ -72,13 +72,25 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
   const eigenDomeinen = new Map<string, AppInfo>();
   for (const a of cache.apps.values()) eigenDomeinen.set(a.domein.toLowerCase(), a);
 
-  type Kandidaat = { idx: number; url: URL; sleutel: string; volgnr: number; label: string; ruw: string };
+  type Kandidaat = { idx: number; url: URL | null; sleutel: string; volgnr: number; label: string; ruw: string };
   const kandidaten: Kandidaat[] = [];
   const telling = new Map<string, number>();
 
   gevonden.forEach((l, idx) => {
     const ruw = l.href;
     const oordeel = beoordeelUrl(ruw);
+    if (!oordeel.ok && (oordeel.reden === 'protocol_tel' || oordeel.reden === 'protocol_mailto') && config.contactTracken) {
+      const c = beoordeelContact(ruw);
+      if (c.ok) {
+        const volgnr = (telling.get(c.doel) ?? 0) + 1;
+        telling.set(c.doel, volgnr);
+        kandidaten.push({ idx, url: null, sleutel: c.doel, volgnr, label: l.label, ruw });
+        return;
+      }
+      resultaat[idx] = { id: null, status: 'geweigerd', label: l.label, oorspronkelijke_url: ruw, reden: c.reden };
+      waarschuwingen.push(`Link "${l.label || ruw.slice(0, 60)}" niet herschreven: ${c.reden}`);
+      return;
+    }
     if (!oordeel.ok) {
       const stil = STIL_OVERSLAAN.test(oordeel.reden);
       resultaat[idx] = { id: null, status: stil ? 'overgeslagen' : 'geweigerd', label: l.label, oorspronkelijke_url: ruw, reden: oordeel.reden };
@@ -118,16 +130,19 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
       [app.id, itemId],
     );
     const bekend = new Map(bestaandeRijen.map((r) => [`${r.sleutel_url}|${r.volgnr}`, r]));
-    const ondernemer = await zoekOndernemers(db, app.id, itemId, kandidaten.map((k) => hostVan(k.url)));
+    const ondernemer = await zoekOndernemers(db, app.id, itemId, kandidaten.flatMap((k) => (k.url ? [hostVan(k.url)] : [])));
 
     for (const k of kandidaten) {
-      const doel = metUtm(k.url, {
-        source: app.utmSource,
-        medium: bron,
-        campaign: slugCampagne(invoer.rubriek),
-        uitzonderingen: config.utmUitzonderingen,
-      }).url;
-      const ondernemerId = ondernemer.perCmsItem ?? ondernemer.perHost.get(hostVan(k.url)) ?? null;
+      // Bel- en maillinks (url null): bestemming is de genormaliseerde tel:/mailto:, zonder UTM
+      const doel = k.url
+        ? metUtm(k.url, {
+            source: app.utmSource,
+            medium: bron,
+            campaign: slugCampagne(invoer.rubriek),
+            uitzonderingen: config.utmUitzonderingen,
+          }).url
+        : k.sleutel;
+      const ondernemerId = ondernemer.perCmsItem ?? (k.url ? ondernemer.perHost.get(hostVan(k.url)) : undefined) ?? null;
       const oud = bekend.get(`${k.sleutel}|${k.volgnr}`);
       let id: string;
       let doelGebruikt = doel;

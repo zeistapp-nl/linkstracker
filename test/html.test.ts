@@ -70,3 +70,12 @@ test('UTM alleen toevoegen als er nog geen is en host niet is uitgezonderd', () 
   assert.equal(metUtm(new URL('https://x.nl/?utm_source=template'), { source: 'zeistapp', medium: 'app', uitzonderingen: [] }).toegevoegd, false);
   assert.equal(metUtm(new URL('https://www.boek.nl/'), { source: 'zeistapp', medium: 'app', uitzonderingen: ['boek.nl'] }).toegevoegd, false);
 });
+
+test('beoordeelContact normaliseert telefoonnummers en mailadressen', async () => {
+  const { beoordeelContact } = await import('../src/url.js');
+  assert.deepEqual(beoordeelContact('tel:030 - 692 36 77'), { ok: true, doel: 'tel:0306923677', soort: 'tel' });
+  assert.deepEqual(beoordeelContact('tel:+31(0)30-6923677'), { ok: true, doel: 'tel:+310306923677', soort: 'tel' });
+  assert.equal(beoordeelContact('tel:bel ons').ok, false);
+  assert.deepEqual(beoordeelContact('mailto:Info@X.nl?subject=Hoi'), { ok: true, doel: 'mailto:info@x.nl?subject=Hoi', soort: 'mailto' });
+  assert.equal(beoordeelContact('mailto:geen-adres').ok, false);
+});
