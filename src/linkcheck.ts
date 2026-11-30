@@ -82,11 +82,14 @@ export async function controleer(doel: string, timeoutMs = 10000): Promise<{ res
   return { resultaat: 'loop', detail: 'meer dan 8 doorverwijzingen' };
 }
 
-/** Controleert een portie links (langst niet gecontroleerd eerst) en slaat het resultaat op. */
+/**
+ * Controleert een portie links (langst niet gecontroleerd eerst) en slaat het resultaat op.
+ * Alleen webadressen: een telefoonnummer of mailadres (tel:/mailto:) is niet op te vragen en wordt overgeslagen.
+ */
 export async function controleerPortie(pool: Pool, aantal: number, gelijktijdig = 6) {
   const { rows } = await pool.query(
     `SELECT l.id, l.doel_url FROM links l LEFT JOIN link_controles k ON k.link_id = l.id
-      WHERE l.actief ORDER BY k.gecontroleerd NULLS FIRST LIMIT $1`,
+      WHERE l.actief AND l.doel_url ~* '^https?://' ORDER BY k.gecontroleerd NULLS FIRST LIMIT $1`,
     [aantal],
   );
   // Zelfde bestemming maar één keer opvragen
@@ -130,7 +133,7 @@ export async function problematischeLinks(pool: Pool, app?: string) {
               ELSE 'waarnemen'
             END AS ernst
        FROM link_controles k JOIN links l ON l.id = k.link_id JOIN apps a ON a.id = l.app_id
-      WHERE k.resultaat <> 'ok' AND l.actief AND ($1::text IS NULL OR a.slug = $1)
+      WHERE k.resultaat <> 'ok' AND l.actief AND l.doel_url ~* '^https?://' AND ($1::text IS NULL OR a.slug = $1)
       ORDER BY (CASE WHEN k.resultaat IN ('definitief','dns','ongeldig','loop') THEN 0 ELSE 1 END), k.opeenvolgend_fout DESC`,
     [app ?? null],
   );

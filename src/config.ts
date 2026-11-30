@@ -35,6 +35,18 @@ export const config = {
   publiekDomein: (process.env.PUBLIEK_DOMEIN ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''),
   rateLimitRedirect: num('RATE_LIMIT_REDIRECT_PER_MIN', 300),
   rateLimitApi: num('RATE_LIMIT_API_PER_MIN', 600),
+  /**
+   * Bel- en maillinks (tel:/mailto:) meten met het kenmerk ping. Standaard uit.
+   * CONTACT_TRACKEN=aan: voor alle apps. CONTACT_TRACKEN=template,zeist: alleen voor die apps (proef per app).
+   * Leeg, "uit" of iets anders: uit. Wordt bij elke aanroep gelezen.
+   * De schakelaar bepaalt alleen of pagina's het kenmerk krijgen; /p/:id blijft bestaande kenmerken altijd tellen.
+   */
+  contactTrackenVoor(slug: string): boolean {
+    const v = (process.env.CONTACT_TRACKEN ?? '').trim().toLowerCase();
+    if (!v || v === 'uit') return false;
+    if (v === 'aan') return true;
+    return v.split(',').map((s) => s.trim()).includes(slug.toLowerCase());
+  },
 };
 
 export const BRONNEN = ['app', 'nieuwsbrief', 'social', 'campagne', 'web'] as const;

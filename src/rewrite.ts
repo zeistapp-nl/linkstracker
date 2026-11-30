@@ -2,8 +2,8 @@ import { randomInt } from 'node:crypto';
 import type { Pool } from './db.js';
 import type { Cache, AppInfo } from './cache.js';
 import { config, normaliseerBron } from './config.js';
-import { vindLinks, vervangHrefs, alleenHrefsGewijzigd } from './html.js';
-import { beoordeelUrl, sleutelUrl, metUtm, slugCampagne, hostVan } from './url.js';
+import { vindLinks, pasToe, hrefBewerking, pingBewerking, alleenHrefsGewijzigd, type Bewerking, type GevondenLink } from './html.js';
+import { beoordeelUrl, beoordeelContact, sleutelUrl, metUtm, slugCampagne, hostVan } from './url.js';
 
 const ALFABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
 export function nieuwId(): string {
@@ -50,6 +50,22 @@ export class RewriteFout extends Error {
 
 const STIL_OVERSLAAN = /^(protocol_(mailto|tel|sms|whatsapp|ftp|geo|maps|intent|zeistapp|gooisemerenapp|businessapps)|geen_absolute_url|leeg)$/;
 
+/**
+ * Wijst dit ping-kenmerk alleen naar de klikmeting zelf? Een ping mag meerdere adressen bevatten (gescheiden
+ * door spaties); zodra één daarvan ergens anders heen wijst, is het kenmerk niet van ons en blijft het staan.
+ * Een leeg kenmerk doet niets en geldt als het onze.
+ */
+export function isEigenPing(cache: Cache, waarde: string): boolean {
+  return waarde.trim().split(/\s+/).filter(Boolean).every((adres) => {
+    try {
+      const u = new URL(adres);
+      return (u.protocol === 'https:' || u.protocol === 'http:') && cache.isEigenHost(u.hostname);
+    } catch {
+      return false;
+    }
+  });
+}
+
 export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer, client: string): Promise<RewriteUitvoer> {
   const app = cache.appVoorSlug(invoer.app);
   if (!app || !app.actief) throw new RewriteFout(400, `Onbekende of inactieve app: ${invoer.app}`);
@@ -71,14 +87,34 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
 
   const eigenDomeinen = new Map<string, AppInfo>();
   for (const a of cache.apps.values()) eigenDomeinen.set(a.domein.toLowerCase(), a);
+  // Bel- en maillinks meten met het kenmerk ping: alleen als de schakelaar voor deze app aan staat
+  const contactMeten = config.contactTrackenVoor(app.slug);
 
-  type Kandidaat = { idx: number; url: URL; sleutel: string; volgnr: number; label: string; ruw: string };
+  // url null = bel- of maillink: de href blijft staan en de link krijgt het kenmerk ping
+  type Kandidaat = { idx: number; url: URL | null; sleutel: string; volgnr: number; label: string; ruw: string };
   const kandidaten: Kandidaat[] = [];
   const telling = new Map<string, number>();
 
   gevonden.forEach((l, idx) => {
     const ruw = l.href;
     const oordeel = beoordeelUrl(ruw);
+    if (!oordeel.ok && contactMeten && (oordeel.reden === 'protocol_tel' || oordeel.reden === 'protocol_mailto')) {
+      const c = beoordeelContact(ruw);
+      if (!c.ok) {
+        resultaat[idx] = { id: null, status: 'geweigerd', label: l.label, oorspronkelijke_url: ruw, reden: c.reden };
+        waarschuwingen.push(`Link "${l.label || ruw.slice(0, 60)}" niet gemeten: ${c.reden}`);
+        return;
+      }
+      if (l.ping && !isEigenPing(cache, l.ping.waarde)) {
+        resultaat[idx] = { id: null, status: 'overgeslagen', label: l.label, oorspronkelijke_url: ruw, reden: 'ping_ander_adres' };
+        waarschuwingen.push(`Link "${l.label || ruw.slice(0, 60)}" niet gemeten: er staat al een ping naar een ander adres`);
+        return;
+      }
+      const volgnr = (telling.get(c.doel) ?? 0) + 1;
+      telling.set(c.doel, volgnr);
+      kandidaten.push({ idx, url: null, sleutel: c.doel, volgnr, label: l.label, ruw });
+      return;
+    }
     if (!oordeel.ok) {
       const stil = STIL_OVERSLAAN.test(oordeel.reden);
       resultaat[idx] = { id: null, status: stil ? 'overgeslagen' : 'geweigerd', label: l.label, oorspronkelijke_url: ruw, reden: oordeel.reden };
@@ -105,7 +141,8 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
   });
 
   const db = await pool.connect();
-  const vervangingen: { start: number; eind: number; nieuweHref: string; quote: string }[] = [];
+  const bewerkingen: Bewerking[] = [];
+  const achterBron = bron === 'app' ? '' : `?b=${bron}`;
   let nieuw = 0;
   let bestaand = 0;
   const cacheUpdates: { id: string; doel: string }[] = [];
@@ -118,17 +155,27 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
       [app.id, itemId],
     );
     const bekend = new Map(bestaandeRijen.map((r) => [`${r.sleutel_url}|${r.volgnr}`, r]));
-    const ondernemer = await zoekOndernemers(db, app.id, itemId, kandidaten.map((k) => hostVan(k.url)));
+    const ondernemer = await zoekOndernemers(db, app.id, itemId, kandidaten.flatMap((k) => (k.url ? [hostVan(k.url)] : [])));
 
     for (const k of kandidaten) {
-      const doel = metUtm(k.url, {
-        source: app.utmSource,
-        medium: bron,
-        campaign: slugCampagne(invoer.rubriek),
-        uitzonderingen: config.utmUitzonderingen,
-      }).url;
-      const ondernemerId = ondernemer.perCmsItem ?? ondernemer.perHost.get(hostVan(k.url)) ?? null;
+      const g = gevonden[k.idx];
+      // Bel- en maillinks: bestemming is de vaste schrijfwijze van het nummer of adres, zonder UTM
+      const doel = k.url
+        ? metUtm(k.url, {
+            source: app.utmSource,
+            medium: bron,
+            campaign: slugCampagne(invoer.rubriek),
+            uitzonderingen: config.utmUitzonderingen,
+          }).url
+        : k.sleutel;
+      const ondernemerId = ondernemer.perCmsItem ?? (k.url ? ondernemer.perHost.get(hostVan(k.url)) : undefined) ?? null;
       const oud = bekend.get(`${k.sleutel}|${k.volgnr}`);
+      if (!k.url && oud && g.ping && g.ping.waarde.trim() === `https://${cache.linkDomein(app)}/p/${oud.id}${achterBron}`) {
+        // Al gemeten met het juiste id: niets wijzigen, ook niet in de database (zoals bij een link die al via /r/ loopt).
+        // Zo blijft een handmatig uitgeschakelde link uit en geeft een verwerkte pagina exact dezelfde HTML terug.
+        resultaat[k.idx] = { id: oud.id, status: 'al_getrackt', label: k.label, oorspronkelijke_url: k.ruw, doel_url: oud.doel_url };
+        continue;
+      }
       let id: string;
       let doelGebruikt = doel;
       if (oud) {
@@ -150,34 +197,40 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
         nieuw++;
       }
       cacheUpdates.push({ id, doel: doelGebruikt });
-      const redirect = `https://${cache.linkDomein(app)}/r/${id}${bron === 'app' ? '' : `?b=${bron}`}`;
-      const g = gevonden[k.idx];
-      vervangingen.push({ start: g.start, eind: g.eind, nieuweHref: redirect, quote: g.quote });
+      if (k.url) {
+        bewerkingen.push(hrefBewerking({ start: g.start, eind: g.eind, nieuweHref: `https://${cache.linkDomein(app)}/r/${id}${achterBron}`, quote: g.quote }));
+      } else {
+        bewerkingen.push(pingBewerking(g, `https://${cache.linkDomein(app)}/p/${id}${achterBron}`));
+      }
       resultaat[k.idx] = { id: modus === 'aan' || oud ? id : null, status: oud ? 'bestaand' : 'nieuw', label: k.label, oorspronkelijke_url: k.ruw, doel_url: doelGebruikt };
     }
 
-    const nieuweHtml = vervangHrefs(invoer.html, vervangingen);
-    if (!alleenHrefsGewijzigd(invoer.html, nieuweHtml)) {
+    const nieuweHtml = pasToe(invoer.html, bewerkingen);
+    // Naast href-waarden mag alleen een eigen ping op een bel- of maillink verschillen, en alleen als de schakelaar aan staat
+    const eigenPing = contactMeten
+      ? (waarde: string, l: GevondenLink) => /^\s*(tel|mailto):/i.test(l.href) && isEigenPing(cache, waarde)
+      : undefined;
+    if (!alleenHrefsGewijzigd(invoer.html, nieuweHtml, eigenPing)) {
       throw new RewriteFout(500, 'Veiligheidscontrole: herschreven HTML wijkt buiten de links af; niets opgeslagen');
     }
     await db.query(
       `INSERT INTO verwerkingen (app_id, cms_item_id, bron, modus, gevonden, gewijzigd, nieuw, waarschuwingen, client)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-      [app.id, itemId, bron, modus, gevonden.length, vervangingen.length, nieuw, JSON.stringify(waarschuwingen), client],
+      [app.id, itemId, bron, modus, gevonden.length, bewerkingen.length, nieuw, JSON.stringify(waarschuwingen), client],
     );
     if (modus === 'aan') {
       await db.query('COMMIT');
       for (const u of cacheUpdates) cache.zet({ id: u.id, appId: app.id, doelUrl: u.doel, actief: true });
-      return { html: nieuweHtml, modus, gevonden: gevonden.length, gewijzigd: vervangingen.length, nieuw, bestaand, links: resultaat.filter(Boolean), waarschuwingen };
+      return { html: nieuweHtml, modus, gevonden: gevonden.length, gewijzigd: bewerkingen.length, nieuw, bestaand, links: resultaat.filter(Boolean), waarschuwingen };
     }
     // dry_run: alles terugdraaien, maar wel vastleggen dat er een proefverwerking was
     await db.query('ROLLBACK');
     await pool.query(
       `INSERT INTO verwerkingen (app_id, cms_item_id, bron, modus, gevonden, gewijzigd, nieuw, waarschuwingen, client)
        VALUES ($1,$2,$3,'dry_run',$4,$5,$6,$7,$8)`,
-      [app.id, itemId, bron, gevonden.length, vervangingen.length, nieuw, JSON.stringify(waarschuwingen), client],
+      [app.id, itemId, bron, gevonden.length, bewerkingen.length, nieuw, JSON.stringify(waarschuwingen), client],
     );
-    return { html: invoer.html, modus, gevonden: gevonden.length, gewijzigd: 0, nieuw, bestaand, links: resultaat.filter(Boolean), waarschuwingen: [...waarschuwingen, `proefmodus: ${vervangingen.length} link(s) zouden worden herschreven`] };
+    return { html: invoer.html, modus, gevonden: gevonden.length, gewijzigd: 0, nieuw, bestaand, links: resultaat.filter(Boolean), waarschuwingen: [...waarschuwingen, `proefmodus: ${bewerkingen.length} link(s) zouden worden herschreven`] };
   } catch (e) {
     await db.query('ROLLBACK').catch(() => {});
     throw e;

@@ -16,9 +16,9 @@ components:
     Fout: { type: object, properties: { fout: { type: string } } }
     Statrij:
       type: object
-      description: Bevat daarnaast de gekozen groepvelden (app, dag, rubriek, cms_item_id, link_id, bron, ondernemer).
+      description: Bevat daarnaast de gekozen groepvelden (app, dag, rubriek, cms_item_id, link_id, bron, ondernemer, soort).
       properties:
-        totaal: { type: integer, description: Alle GET-verzoeken incl. bots en dubbele kliks }
+        totaal: { type: integer, description: 'Alle kliks incl. bots en dubbele kliks: GET op /r/ en meldingen van bel- en maillinks (POST op /p/)' }
         bots: { type: integer }
         dubbel: { type: integer, description: Zelfde bezoeker, zelfde link, binnen 30 s }
         niet_doorgestuurd: { type: integer, description: Inactieve link of verkeerd app-domein }
@@ -40,6 +40,23 @@ paths:
       security: []
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses: { '302': { description: Redirect } }
+  /p/{id}:
+    post:
+      summary: Melding van een bel- of maillink (kenmerk ping) en klikregistratie
+      description: |
+        Een bel- of maillink houdt zijn eigen href (tel: of mailto:) en heeft het kenmerk
+        `ping="https://<adres>/p/<id>"`. Bij het tikken stuurt de app of browser op de achtergrond een POST
+        met Content-Type text/ping naar dit adres. Geen sleutel nodig; zelfde limiet per IP als /r/{id}.
+        De inhoud van het verzoek en de kopregels Ping-From en Ping-To worden niet gelezen en niet bewaard.
+        Antwoordt altijd met 204. Onbekend of uitgeschakeld id, of het id van een weblink: geen klik,
+        alleen de teller ping_genegeerd (zichtbaar in /api/status). Andere methodes: 405, geen klik.
+      security: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9]{8}$' } }
+        - { name: b, in: query, schema: { type: string, enum: [app, nieuwsbrief, social, campagne, web] }, description: Bron. }
+      responses:
+        '204': { description: Ontvangen. Zegt niets over of de melding als klik is geteld. }
+        '429': { description: Te veel verzoeken vanaf dit IP-adres }
   /health:
     get:
       summary: Healthcheck
@@ -49,6 +66,11 @@ paths:
   /api/rewrite:
     post:
       summary: Externe links in HTML vervangen door trackinglinks (recht schrijven)
+      description: |
+        Weblinks (http/https) krijgen een nieuwe href naar /r/<id>. Staat de schakelaar CONTACT_TRACKEN aan voor
+        de app, dan krijgen bel- en maillinks (tel:, mailto:) daarnaast het kenmerk ping naar /p/<id>; hun href
+        blijft ongewijzigd. Verder verandert er geen teken (gecontroleerd vóór opslaan). Een pagina die al is
+        verwerkt geeft dezelfde id's en dezelfde HTML terug. `gewijzigd` telt aangepaste hrefs en pings samen.
       requestBody:
         required: true
         content:
@@ -136,7 +158,7 @@ paths:
         - { name: van, in: query, schema: { type: string, format: date } }
         - { name: tot, in: query, schema: { type: string, format: date } }
         - { name: periode, in: query, schema: { type: string, enum: [vorige_week] } }
-        - { name: groep, in: query, schema: { type: string, example: 'app,rubriek' }, description: 'Komma-gescheiden: app, dag, rubriek, pagina, link, bron, ondernemer' }
+        - { name: groep, in: query, schema: { type: string, example: 'app,rubriek' }, description: 'Komma-gescheiden: app, dag, rubriek, pagina, link, bron, ondernemer, soort (web, bellen of mailen)' }
         - { name: app, in: query, schema: { type: string } }
         - { name: bron, in: query, schema: { type: string } }
         - { name: ondernemer_id, in: query, schema: { type: integer } }
@@ -146,7 +168,7 @@ paths:
           content: { application/json: { schema: { type: object, properties: { rijen: { type: array, items: { $ref: '#/components/schemas/Statrij' } } } } } }
   /api/stats/daily:
     get:
-      summary: Dagstatistieken per link en bron (detailregels voor Sheets)
+      summary: Dagstatistieken per link en bron, met het veld soort (detailregels voor Sheets)
       parameters:
         - { name: van, in: query, schema: { type: string, format: date } }
         - { name: tot, in: query, schema: { type: string, format: date } }
@@ -166,7 +188,7 @@ paths:
       parameters:
         - { name: van, in: query, schema: { type: string, format: date } }
         - { name: tot, in: query, schema: { type: string, format: date } }
-      responses: { '200': { description: 'per_app, per_app_vorige, per_rubriek, per_bron, top_paginas, detail, ondernemers, integriteit' } }
+      responses: { '200': { description: 'per_app, per_app_vorige, per_rubriek, per_bron, top_paginas, detail (met soort), ondernemers, per_soort, per_soort_vorige, integriteit. De bestaande velden tellen bellen en mailen mee zodra die worden gemeten; per_soort splitst uit naar web, bellen en mailen.' } }
   /api/ondernemers:
     get:
       summary: Ondernemers met koppelregels

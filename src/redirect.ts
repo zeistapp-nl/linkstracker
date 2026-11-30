@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Cache } from './cache.js';
 import type { KlikWachtrij } from './wachtrij.js';
 import { normaliseerBron } from './config.js';
+import { isContactDoel } from './url.js';
 
 const ID = /^[A-Za-z0-9]{8}$/;
 
@@ -56,6 +57,13 @@ export function registreerRedirect(app: FastifyInstance, cache: Cache, wachtrij:
         return geenBestemming(reply, hostApp?.naam, 503);
       }
       if (!link) {
+        wachtrij.tellers.onbekend_id++;
+        return geenBestemming(reply, hostApp?.naam);
+      }
+
+      // Bel- en maillinks lopen nooit via een omleiding: de href in de pagina blijft tel:/mailto: en de klik
+      // komt binnen op /p/:id. Zo'n id hier opvragen stuurt dus niet door en telt niet als klik.
+      if (isContactDoel(link.doelUrl)) {
         wachtrij.tellers.onbekend_id++;
         return geenBestemming(reply, hostApp?.naam);
       }

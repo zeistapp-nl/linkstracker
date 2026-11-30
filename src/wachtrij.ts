@@ -21,11 +21,13 @@ export interface Tellers {
   mislukte_flushes: number;
   onbekend_id: number;
   head: number;
+  /** Meldingen op /p/:id die niet als klik tellen: onbekend of uitgeschakeld id, of geen bel- of maillink */
+  ping_genegeerd: number;
 }
 
 /**
  * Begrensde wachtrij voor klikregistratie.
- * - Redirect plaatst alleen een gebeurtenis in geheugen (O(1)), wacht nooit op de database.
+ * - Redirect (/r/:id) en ping (/p/:id) plaatsen alleen een gebeurtenis in geheugen (O(1)), wachten nooit op de database.
  * - Worker schrijft in batches binnen één transactie; bij een fout blijven de gebeurtenissen staan
  *   en wordt opnieuw geprobeerd met oplopende wachttijd.
  * - Bij een volle wachtrij wordt de nieuwste gebeurtenis verworpen en geteld (nooit ongemerkt).
@@ -40,7 +42,7 @@ export class KlikWachtrij {
   private backoffMs = 1000;
   private recent = new Map<string, number>(); // dubbelcontrole: link|hash -> tijdstip
   private gemeldeTellers: Tellers;
-  tellers: Tellers = { ontvangen: 0, opgeslagen: 0, verworpen: 0, mislukte_flushes: 0, onbekend_id: 0, head: 0 };
+  tellers: Tellers = { ontvangen: 0, opgeslagen: 0, verworpen: 0, mislukte_flushes: 0, onbekend_id: 0, head: 0, ping_genegeerd: 0 };
   laatsteFlushOk: Date | null = null;
   laatsteFout: string | null = null;
   maxDiepte = 0;

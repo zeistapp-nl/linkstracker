@@ -8,6 +8,7 @@ import { Cache } from './cache.js';
 import { KlikWachtrij } from './wachtrij.js';
 import { DagSleutels } from './privacy.js';
 import { registreerRedirect } from './redirect.js';
+import { registreerPing } from './ping.js';
 import { registreerApi } from './api.js';
 import { config } from './config.js';
 
@@ -40,6 +41,12 @@ export async function bouwServer(pool: Pool, opties: { logger?: boolean } = {}):
   app.register(async (scope) => {
     await scope.register(rateLimit, { max: config.rateLimitRedirect, timeWindow: '1 minute' });
     registreerRedirect(scope, cache, wachtrij);
+  });
+  // Meldingen van bel- en maillinks (kenmerk ping): zelfde limiet als de redirects, in een eigen afgeschermd deel
+  // omdat hier elke inhoud van het verzoek ongelezen wordt weggegooid
+  app.register(async (scope) => {
+    await scope.register(rateLimit, { max: config.rateLimitRedirect, timeWindow: '1 minute' });
+    registreerPing(scope, cache, wachtrij);
   });
   app.register(async (scope) => {
     await scope.register(rateLimit, { max: config.rateLimitApi, timeWindow: '1 minute' });

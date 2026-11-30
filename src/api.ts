@@ -7,7 +7,7 @@ import { config, normaliseerBron } from './config.js';
 import { herschrijf, RewriteFout } from './rewrite.js';
 import { statistieken, valideerPeriode, vorigeWeek, GROEPEN, type Groep } from './stats.js';
 import { controleerPortie, problematischeLinks } from './linkcheck.js';
-import { beoordeelUrl, hostVan } from './url.js';
+import { beoordeelUrl, hostVan, isContactDoel } from './url.js';
 
 type Recht = 'lezen' | 'schrijven' | 'beheer';
 const NIVEAU: Record<Recht, number> = { lezen: 1, schrijven: 2, beheer: 3 };
@@ -89,14 +89,15 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
     const { rows } = await pool.query(
       `SELECT l.id, a.slug AS app, l.cms_item_id, l.rubriek, l.pagina_titel, l.label, l.oorspronkelijke_url, l.doel_url,
               l.ondernemer_id, l.handmatig_vast, l.actief, l.aangemaakt, l.bijgewerkt,
-              'https://' || a.redirect_domein || '/r/' || l.id AS redirect_url,
+              a.redirect_domein,
               count(*) OVER()::int AS totaal_aantal
          FROM links l JOIN apps a ON a.id = l.app_id
         WHERE ${waar.join(' AND ')}
         ORDER BY l.aangemaakt DESC LIMIT ${limit} OFFSET ${offset}`,
       params,
     );
-    return { totaal: rows[0]?.totaal_aantal ?? 0, limit, offset, links: rows.map(({ totaal_aantal, ...r }) => (cache.publiekDomein ? { ...r, redirect_url: `https://${cache.publiekDomein}/r/${r.id}` } : r)) };
+    // redirect_url is het adres dat in de pagina staat: /r/<id> in de href van een weblink, /p/<id> in het kenmerk ping van een bel- of maillink
+    return { totaal: rows[0]?.totaal_aantal ?? 0, limit, offset, links: rows.map(({ totaal_aantal, redirect_domein, ...r }) => ({ ...r, redirect_url: paginaAdres(cache.publiekDomein || redirect_domein, r.id, r.doel_url) })) };
   });
 
   app.get('/api/links/:id', { preHandler: vereist('lezen') }, async (req, reply) => {
@@ -120,6 +121,8 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
       const oud = rows[0];
       const set: Record<string, unknown> = {};
       if (b.doel_url !== undefined) {
+        // Bij een bel- of maillink staat het nummer of adres in de pagina zelf; hier valt niets om te leiden
+        if (isContactDoel(oud.doel_url)) { await db.query('ROLLBACK'); return fout(reply, 400, 'De bestemming van een bel- of maillink staat in de pagina zelf en is hier niet te wijzigen'); }
         const o = beoordeelUrl(String(b.doel_url));
         if (!o.ok) { await db.query('ROLLBACK'); return fout(reply, 400, `Ongeldige doel_url: ${o.reden}`); }
         if (cache.isEigenHost(o.url.hostname)) { await db.query('ROLLBACK'); return fout(reply, 400, 'doel_url mag niet naar een redirectdomein wijzen'); }
@@ -215,12 +218,16 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
     const q = req.query as Record<string, string>;
     let p;
     try { p = periodeUit(q); } catch (e) { return fout(reply, 400, (e as Error).message); }
-    const rijen = await statistieken(pool, { ...p, app: q.app, groepen: ['dag', 'app', 'link', 'bron'], limit: 50000 });
+    const rijen = await statistieken(pool, { ...p, app: q.app, groepen: ['dag', 'app', 'link', 'bron', 'soort'], limit: 50000 });
     rijen.sort((a, b) => (a.dag < b.dag ? -1 : a.dag > b.dag ? 1 : b.geldig - a.geldig));
     return { periode: p, tijdzone: 'Europe/Amsterdam', toelichting: UITLEG, rijen };
   });
 
-  /** Kant-en-klare weekrapportage voor n8n: totalen, vorige week, rubrieken, bronnen, toppagina's, detail, ondernemers. */
+  /**
+   * Kant-en-klare weekrapportage voor n8n: totalen, vorige week, rubrieken, bronnen, toppagina's, detail, ondernemers.
+   * per_soort en per_soort_vorige splitsen de kliks uit naar web, bellen en mailen; detailregels hebben het veld soort.
+   * De bestaande velden houden hun naam en vorm; hun aantallen tellen bellen en mailen mee zodra die worden gemeten.
+   */
   app.get('/api/rapport/week', { preHandler: vereist('lezen') }, async (req, reply) => {
     const q = req.query as Record<string, string>;
     let p;
@@ -230,9 +237,9 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
     const f = (d: Date) => d.toISOString().slice(0, 10);
     const vorige = { van: f(new Date(van.getTime() - dagen * 86400000)), tot: f(new Date(van.getTime() - 86400000)) };
     const s = (groepen: Groep[], pp = p, limit?: number) => statistieken(pool, { van: pp.van, tot: pp.tot, groepen, limit });
-    const [perApp, perAppVorige, rubriek, bron, paginas, detail, ondernemers, controle] = await Promise.all([
+    const [perApp, perAppVorige, rubriek, bron, paginas, detail, ondernemers, soort, soortVorige, controle] = await Promise.all([
       s(['app']), s(['app'], vorige), s(['app', 'rubriek']), s(['app', 'bron']), s(['app', 'pagina'], p, 25),
-      s(['dag', 'app', 'link', 'bron'], p, 50000), s(['app', 'ondernemer']),
+      s(['dag', 'app', 'link', 'bron', 'soort'], p, 50000), s(['app', 'ondernemer']), s(['app', 'soort']), s(['app', 'soort'], vorige),
       pool.query(`SELECT sleutel, sum(waarde)::bigint AS waarde FROM metriek_dag WHERE dag BETWEEN $1 AND $2 GROUP BY sleutel`, [p.van, p.tot]),
     ]);
     const m = Object.fromEntries(controle.rows.map((r) => [r.sleutel, Number(r.waarde)]));
@@ -242,7 +249,7 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
     return {
       periode: p, vorige_periode: vorige, week: (p as { week?: string }).week, tijdzone: 'Europe/Amsterdam', toelichting: UITLEG,
       per_app: perApp, per_app_vorige: perAppVorige, per_rubriek: rubriek, per_bron: bron, top_paginas: paginas,
-      detail, ondernemers,
+      detail, ondernemers, per_soort: soort, per_soort_vorige: soortVorige,
       integriteit: {
         ontvangen: m.ontvangen ?? 0, opgeslagen: m.opgeslagen ?? 0, verworpen: m.verworpen ?? 0,
         in_database: inDb.rows[0].n,
@@ -317,7 +324,7 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
          FROM links l JOIN apps a ON a.id = l.app_id ORDER BY a.slug, l.cms_item_id, l.id`);
     const kol = ['id', 'app', 'redirect_url', 'cms_item_id', 'rubriek', 'pagina_titel', 'label', 'oorspronkelijke_url', 'doel_url', 'actief', 'aangemaakt'];
     const esc = (v: unknown) => { const s = v === null || v === undefined ? '' : v instanceof Date ? v.toISOString() : String(v); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-    const csv = [kol.join(','), ...rows.map((r) => kol.map((k) => esc(k === 'redirect_url' ? `https://${cache.publiekDomein || r.redirect_domein}/r/${r.id}` : r[k])).join(','))].join('\n');
+    const csv = [kol.join(','), ...rows.map((r) => kol.map((k) => esc(k === 'redirect_url' ? paginaAdres(cache.publiekDomein || r.redirect_domein, r.id, r.doel_url) : r[k])).join(','))].join('\n');
     reply.header('Content-Type', 'text/csv; charset=utf-8');
     reply.header('Content-Disposition', 'attachment; filename="links-export.csv"');
     return csv;
@@ -415,13 +422,19 @@ async function herkoppel(db: import('pg').PoolClient, appId: number, ondernemerI
   return n;
 }
 
+/** Het adres van de klikmeting dat voor deze link in de pagina staat: /r/<id> (href van een weblink) of /p/<id> (kenmerk ping van een bel- of maillink). */
+function paginaAdres(domein: string, id: string, doelUrl: string): string {
+  return `https://${domein}/${isContactDoel(doelUrl) ? 'p' : 'r'}/${id}`;
+}
+
 const UITLEG = {
-  totaal: 'Alle ontvangen GET-verzoeken op een trackinglink (inclusief bots en dubbele kliks).',
+  totaal: 'Alle ontvangen kliks: GET op een trackinglink (/r/) en meldingen van bel- en maillinks (POST op /p/), inclusief bots en dubbele kliks.',
   bots: 'Verzoeken van herkende bots, linkpreviews en mailscanners.',
   dubbel: 'Herhaalde klik op dezelfde link door dezelfde (gepseudonimiseerde) bezoeker binnen 30 seconden.',
   niet_doorgestuurd: 'Kliks op inactieve links of via het domein van een andere app.',
-  geldig: 'Menselijke kliks, zonder dubbele kliks, die naar de bestemming zijn doorgestuurd.',
+  geldig: 'Menselijke kliks, zonder dubbele kliks, die naar de bestemming zijn doorgestuurd. Bij bellen en mailen: tikken op de bel- of mailknop.',
   geschat_uniek: 'Benadering: aantal verschillende bezoekers per dag, opgeteld over de periode. Geen exacte telling van personen.',
+  soort: 'web = link naar een website, bellen = bel-link (tel:), mailen = mail-link (mailto:). Een tik op bellen of mailen zegt dat de knop is aangetikt, niet dat er is gebeld of gemaild.',
 };
 
 export { normaliseerBron };

@@ -1,5 +1,8 @@
 import type { Pool } from './db.js';
 
+/** Soort handeling, afgeleid van de bestemming van de link: bellen (tel:), mailen (mailto:) of web (al het andere). */
+const SOORT = `CASE WHEN l.doel_url ~* '^tel:' THEN 'bellen' WHEN l.doel_url ~* '^mailto:' THEN 'mailen' ELSE 'web' END`;
+
 export const GROEPEN = {
   app: { sel: `a.slug AS app`, grp: `a.slug` },
   dag: { sel: `to_char((c.ts AT TIME ZONE 'Europe/Amsterdam')::date, 'YYYY-MM-DD') AS dag`, grp: `1` },
@@ -8,6 +11,7 @@ export const GROEPEN = {
   link: { sel: `l.id AS link_id, max(l.label) AS label, max(l.doel_url) AS bestemming, max(l.cms_item_id) AS cms_item_id, max(l.pagina_titel) AS pagina_titel, max(l.rubriek) AS rubriek`, grp: `l.id` },
   bron: { sel: `c.bron`, grp: `c.bron` },
   ondernemer: { sel: `o.id AS ondernemer_id, max(o.naam) AS ondernemer`, grp: `o.id` },
+  soort: { sel: `${SOORT} AS soort`, grp: SOORT },
 } as const;
 export type Groep = keyof typeof GROEPEN;
 
