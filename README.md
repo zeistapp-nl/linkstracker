@@ -45,7 +45,7 @@ De schakelaar bepaalt alleen of pagina's het kenmerk krijgen. Kenmerken die al i
 
 Een tik op bellen of mailen zegt dat de knop is aangetikt, niet dat er werkelijk is gebeld of gemaild.
 
-**Linkcontrole.** Bestemmingen met `tel:` en `mailto:` worden niet gecontroleerd en komen niet op de probleemlijst.
+**Linkcontrole.** Bestemmingen met `tel:` en `mailto:` worden niet gecontroleerd en komen niet op de probleemlijst. Bel- en maillinks tellen wel mee in `GET /api/links?actief=true`; wie het aantal te controleren links nodig heeft (de dagelijkse controle in n8n rekent daarmee het aantal rondes uit) vraagt `GET /api/links?actief=true&soort=web&limit=1`. Als vangnet controleert `POST /api/broken-links/check` een link nooit twee keer binnen een uur, zodat een ronde te veel geen link dubbel telt.
 
 **Terugzetten.** `CONTACT_TRACKEN` leegmaken: nieuwe verwerkingen zetten geen kenmerk meer. Wordt daarnaast de vorige versie van de service teruggezet, dan bestaat `/p/` niet meer; de app krijgt dan een foutantwoord op de melding, maar de bel- of maillink zelf blijft gewoon werken omdat de `href` nooit is aangepast. De kenmerken uit pagina's halen kan met de bewaarde originele HTML of door ze te laten staan: zonder ontvangstadres doen ze niets.
 

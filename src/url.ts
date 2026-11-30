@@ -99,6 +99,13 @@ export function isContactDoel(doel: string): boolean {
   return /^(tel|mailto):/i.test(doel);
 }
 
+/** Soort handeling bij een bestemming: bellen (tel:), mailen (mailto:) of web (al het andere). */
+export function soortVanDoel(doel: string): 'web' | 'bellen' | 'mailen' {
+  if (/^tel:/i.test(doel)) return 'bellen';
+  if (/^mailto:/i.test(doel)) return 'mailen';
+  return 'web';
+}
+
 export function hostVan(u: URL): string {
   return u.hostname.toLowerCase().replace(/^www\./, '');
 }

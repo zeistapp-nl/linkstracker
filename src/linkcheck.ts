@@ -84,12 +84,17 @@ export async function controleer(doel: string, timeoutMs = 10000): Promise<{ res
 
 /**
  * Controleert een portie links (langst niet gecontroleerd eerst) en slaat het resultaat op.
- * Alleen webadressen: een telefoonnummer of mailadres (tel:/mailto:) is niet op te vragen en wordt overgeslagen.
+ * - Alleen webadressen: een telefoonnummer of mailadres (tel:/mailto:) is niet op te vragen en wordt overgeslagen.
+ * - Een link die het afgelopen uur al is gecontroleerd komt niet opnieuw aan de beurt. Zo kan één controleronde
+ *   van meerdere aanroepen dezelfde link nooit twee keer raken; twee fouten binnen een paar minuten zouden
+ *   anders meteen tellen als "twee controles op rij" en de link ten onrechte als ernstig melden.
  */
 export async function controleerPortie(pool: Pool, aantal: number, gelijktijdig = 6) {
   const { rows } = await pool.query(
     `SELECT l.id, l.doel_url FROM links l LEFT JOIN link_controles k ON k.link_id = l.id
-      WHERE l.actief AND l.doel_url ~* '^https?://' ORDER BY k.gecontroleerd NULLS FIRST LIMIT $1`,
+      WHERE l.actief AND l.doel_url ~* '^https?://'
+        AND (k.gecontroleerd IS NULL OR k.gecontroleerd < now() - interval '1 hour')
+      ORDER BY k.gecontroleerd NULLS FIRST LIMIT $1`,
     [aantal],
   );
   // Zelfde bestemming maar één keer opvragen

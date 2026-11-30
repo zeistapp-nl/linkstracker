@@ -7,7 +7,7 @@ import { config, normaliseerBron } from './config.js';
 import { herschrijf, RewriteFout } from './rewrite.js';
 import { statistieken, valideerPeriode, vorigeWeek, GROEPEN, type Groep } from './stats.js';
 import { controleerPortie, problematischeLinks } from './linkcheck.js';
-import { beoordeelUrl, hostVan, isContactDoel } from './url.js';
+import { beoordeelUrl, hostVan, isContactDoel, soortVanDoel } from './url.js';
 
 type Recht = 'lezen' | 'schrijven' | 'beheer';
 const NIVEAU: Record<Recht, number> = { lezen: 1, schrijven: 2, beheer: 3 };
@@ -69,8 +69,10 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
   });
 
   // ---------- Links ----------
-  app.get('/api/links', { preHandler: vereist('lezen') }, async (req) => {
+  app.get('/api/links', { preHandler: vereist('lezen') }, async (req, reply) => {
     const q = req.query as Record<string, string>;
+    const SOORT_SQL: Record<string, string> = { web: `l.doel_url !~* '^(tel|mailto):'`, bellen: `l.doel_url ~* '^tel:'`, mailen: `l.doel_url ~* '^mailto:'` };
+    if (q.soort && !(q.soort in SOORT_SQL)) return fout(reply, 400, 'soort: web | bellen | mailen');
     const limit = Math.min(Math.max(Number(q.limit) || 100, 1), 1000);
     const offset = Math.max(Number(q.offset) || 0, 0);
     const params: unknown[] = [];
@@ -81,6 +83,7 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
     if (q.rubriek) voeg('l.rubriek = ?', q.rubriek);
     if (q.ondernemer_id) voeg('l.ondernemer_id = ?', Number(q.ondernemer_id));
     if (q.actief) voeg('l.actief = ?', q.actief === 'true');
+    if (q.soort) waar.push(SOORT_SQL[q.soort]);
     if (q.zoek) {
       params.push(q.zoek);
       const n = `$${params.length}`;
@@ -97,7 +100,7 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
       params,
     );
     // redirect_url is het adres dat in de pagina staat: /r/<id> in de href van een weblink, /p/<id> in het kenmerk ping van een bel- of maillink
-    return { totaal: rows[0]?.totaal_aantal ?? 0, limit, offset, links: rows.map(({ totaal_aantal, redirect_domein, ...r }) => ({ ...r, redirect_url: paginaAdres(cache.publiekDomein || redirect_domein, r.id, r.doel_url) })) };
+    return { totaal: rows[0]?.totaal_aantal ?? 0, limit, offset, links: rows.map(({ totaal_aantal, redirect_domein, ...r }) => ({ ...r, soort: soortVanDoel(r.doel_url), redirect_url: paginaAdres(cache.publiekDomein || redirect_domein, r.id, r.doel_url) })) };
   });
 
   app.get('/api/links/:id', { preHandler: vereist('lezen') }, async (req, reply) => {

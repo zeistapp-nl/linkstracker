@@ -112,10 +112,11 @@ paths:
         - { name: rubriek, in: query, schema: { type: string } }
         - { name: ondernemer_id, in: query, schema: { type: integer } }
         - { name: actief, in: query, schema: { type: boolean } }
+        - { name: soort, in: query, schema: { type: string, enum: [web, bellen, mailen] }, description: 'Alleen weblinks, bel-links of mail-links. De dagelijkse linkcontrole telt met soort=web: alleen die links worden gecontroleerd.' }
         - { name: zoek, in: query, schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 1000 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
-      responses: { '200': { description: '{ totaal, limit, offset, links[] }' } }
+      responses: { '200': { description: '{ totaal, limit, offset, links[] }. Per link o.a. soort (web, bellen, mailen) en redirect_url: het adres dat in de pagina staat (/r/<id> of /p/<id>).' } }
   /api/links/{id}:
     get:
       summary: Eén link met wijzigingshistorie en laatste controle
@@ -217,6 +218,7 @@ paths:
   /api/broken-links/check:
     post:
       summary: Controleert een portie bestemmingen (langst niet gecontroleerd eerst), zonder interne netwerktoegang (recht schrijven)
+      description: Alleen webadressen (geen tel: of mailto:). Een link die het afgelopen uur al is gecontroleerd wordt overgeslagen.
       requestBody: { content: { application/json: { schema: { type: object, properties: { aantal: { type: integer, default: 200, maximum: 1000 } } } } } }
       responses: { '200': { description: Samenvatting } }
   /api/export/links:

@@ -1,9 +1,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { nieuweOmgeving, rewrite, zetModus, H } from './helpers.js';
 import { vindLinks, alleenHrefsGewijzigd } from '../src/html.js';
 import { config } from '../src/config.js';
+import { _testStaPriveToe } from '../src/linkcheck.js';
 
 // Bel- en maillinks meten met het kenmerk ping (schakelaar CONTACT_TRACKEN)
 
@@ -320,7 +323,49 @@ test('linkcontrole en probleemlijst slaan bel- en mailbestemmingen over', async 
     const b = await e.app.inject({ method: 'GET', url: '/api/broken-links', headers: H });
     assert.equal(b.json().aantal, 1);
     assert.equal(b.json().rijen[0].link_id, 'WebLink1');
+    // De dagelijkse controle rekent het aantal rondes uit met het aantal weblinks
+    const tel = async (q: string) => (await e.app.inject({ method: 'GET', url: `/api/links?actief=true&limit=1${q}`, headers: H })).json().totaal;
+    assert.deepEqual([await tel(''), await tel('&soort=web'), await tel('&soort=bellen'), await tel('&soort=mailen')], [3, 1, 1, 1]);
+    assert.equal((await e.app.inject({ method: 'GET', url: '/api/links?soort=fax', headers: H })).statusCode, 400);
+    const lijst = (await e.app.inject({ method: 'GET', url: '/api/links?cms_item_id=lc&limit=10', headers: H })).json().links;
+    assert.deepEqual(lijst.map((x: { soort: string }) => x.soort).sort(), ['bellen', 'mailen', 'web']);
   } finally {
     await e.opruimen();
+  }
+});
+
+test('linkcontrole raakt een link nooit twee keer binnen een uur, ook niet bij een ronde te veel', async () => {
+  // Lokale testserver: /weg bestaat niet (404), /ok wel
+  const srv = http.createServer((req, res) => { res.writeHead(req.url === '/ok' ? 200 : 404).end(); });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const basisUrl = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  const e = await nieuweOmgeving();
+  _testStaPriveToe(true);
+  try {
+    await zetModus(e, 'zeist', 'aan');
+    await metSchakelaar('aan', () => rewrite(e, { ...basis, cms_item_id: 'lc2', html: `<a href="tel:0301234567">Bel</a>` }));
+    for (const [id, pad] of [['WebWeg01', '/weg'], ['WebGoed1', '/ok']]) {
+      await e.pool.query(
+        `INSERT INTO links (id, app_id, cms_item_id, sleutel_url, volgnr, oorspronkelijke_url, doel_url) VALUES ($1, 1, 'lc2', $2, 1, $2, $2)`, [id, basisUrl + pad]);
+    }
+    const ronde = async () => (await e.app.inject({ method: 'POST', url: '/api/broken-links/check', headers: H, payload: { aantal: 1000 } })).json();
+    const stand = async () => (await e.pool.query(`SELECT resultaat, opeenvolgend_fout FROM link_controles WHERE link_id = 'WebWeg01'`)).rows[0];
+    const ernst = async () => (await e.app.inject({ method: 'GET', url: '/api/broken-links', headers: H })).json().rijen.map((x: { link_id: string; ernst: string }) => [x.link_id, x.ernst]);
+    assert.equal((await ronde()).gecontroleerd_links, 2, 'alleen de twee weblinks');
+    assert.deepEqual(await stand(), { resultaat: 'definitief', opeenvolgend_fout: 1 });
+    // Direct nog een ronde (de dagelijkse controle telde bel- en maillinks mee en doet er dus een te veel)
+    assert.equal((await ronde()).gecontroleerd_links, 0);
+    assert.deepEqual(await stand(), { resultaat: 'definitief', opeenvolgend_fout: 1 });
+    assert.deepEqual(await ernst(), [['WebWeg01', 'waarnemen']], 'één mislukte controle is nog niet ernstig');
+    // De volgende dag telt de tweede controle wel
+    await e.pool.query(`UPDATE link_controles SET gecontroleerd = now() - interval '23 hours'`);
+    assert.equal((await ronde()).gecontroleerd_links, 2);
+    assert.deepEqual(await stand(), { resultaat: 'definitief', opeenvolgend_fout: 2 });
+    assert.deepEqual(await ernst(), [['WebWeg01', 'ernstig']]);
+  } finally {
+    _testStaPriveToe(false);
+    await e.opruimen();
+    srv.closeAllConnections();
+    srv.close();
   }
 });
