@@ -41,11 +41,12 @@ paths:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses: { '302': { description: Redirect } }
   /m/{id}:
-    get:
-      summary: Melding van een klik op een bel- of maillink, zonder omleiding
+    post:
+      summary: Melding van een tik op een bel- of maillink, zonder omleiding
       description: >-
-        De link in de pagina houdt zijn eigen href (tel:, mailto:) en meldt de klik op de achtergrond
-        aan dit adres, met het ping-attribuut. GET en POST worden beide geteld; de inhoud wordt genegeerd.
+        De link in de pagina houdt zijn eigen href (tel:, mailto:) en meldt de tik op de achtergrond
+        aan dit adres, met het ping-attribuut (een POST). De inhoud wordt genegeerd. Alleen POST telt;
+        andere methodes geven 405.
       security: []
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9]{8}$' } }
@@ -53,11 +54,6 @@ paths:
       responses:
         '204': { description: Geteld, geen inhoud }
         '404': { description: Onbekend id }
-    post:
-      summary: Zelfde als GET (ping-attribuut en sendBeacon sturen een POST)
-      security: []
-      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { '204': { description: Geteld, geen inhoud }, '404': { description: Onbekend id } }
   /health:
     get:
       summary: Healthcheck

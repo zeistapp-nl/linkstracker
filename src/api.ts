@@ -82,6 +82,8 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
     if (q.rubriek) voeg('l.rubriek = ?', q.rubriek);
     if (q.ondernemer_id) voeg('l.ondernemer_id = ?', Number(q.ondernemer_id));
     if (q.actief) voeg('l.actief = ?', q.actief === 'true');
+    // web, bellen of mailen; de dagelijkse linkcontrole telt met soort=web het aantal te controleren links
+    if (q.soort) voeg('l.soort = ?', q.soort);
     if (q.zoek) {
       params.push(q.zoek);
       const n = `$${params.length}`;
@@ -231,8 +233,8 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
     const f = (d: Date) => d.toISOString().slice(0, 10);
     const vorige = { van: f(new Date(van.getTime() - dagen * 86400000)), tot: f(new Date(van.getTime() - 86400000)) };
     const s = (groepen: Groep[], pp = p, limit?: number) => statistieken(pool, { van: pp.van, tot: pp.tot, groepen, limit });
-    const [perApp, perAppVorige, rubriek, bron, soort, paginas, detail, ondernemers, controle] = await Promise.all([
-      s(['app']), s(['app'], vorige), s(['app', 'rubriek']), s(['app', 'bron']), s(['app', 'soort']), s(['app', 'pagina'], p, 25),
+    const [perApp, perAppVorige, rubriek, bron, soort, soortVorige, paginas, detail, ondernemers, controle] = await Promise.all([
+      s(['app']), s(['app'], vorige), s(['app', 'rubriek']), s(['app', 'bron']), s(['app', 'soort']), s(['app', 'soort'], vorige), s(['app', 'pagina'], p, 25),
       s(['dag', 'app', 'link', 'bron'], p, 50000), s(['app', 'ondernemer']),
       pool.query(`SELECT sleutel, sum(waarde)::bigint AS waarde FROM metriek_dag WHERE dag BETWEEN $1 AND $2 GROUP BY sleutel`, [p.van, p.tot]),
     ]);
@@ -242,7 +244,7 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
          AND ts < (($2::date) + 1)::timestamp AT TIME ZONE 'Europe/Amsterdam'`, [p.van, p.tot]);
     return {
       periode: p, vorige_periode: vorige, week: (p as { week?: string }).week, tijdzone: 'Europe/Amsterdam', toelichting: UITLEG,
-      per_app: perApp, per_app_vorige: perAppVorige, per_rubriek: rubriek, per_bron: bron, per_soort: soort, top_paginas: paginas,
+      per_app: perApp, per_app_vorige: perAppVorige, per_rubriek: rubriek, per_bron: bron, per_soort: soort, per_soort_vorige: soortVorige, top_paginas: paginas,
       detail, ondernemers,
       integriteit: {
         ontvangen: m.ontvangen ?? 0, opgeslagen: m.opgeslagen ?? 0, verworpen: m.verworpen ?? 0,
@@ -417,12 +419,12 @@ async function herkoppel(db: import('pg').PoolClient, appId: number, ondernemerI
 }
 
 const UITLEG = {
-  totaal: 'Alle ontvangen verzoeken op een trackinglink of meetadres (inclusief bots en dubbele kliks).',
+  totaal: 'Alle ontvangen kliks op een trackinglink en meldingen op een meetadres (inclusief bots en dubbele kliks).',
   bots: 'Verzoeken van herkende bots, linkpreviews en mailscanners.',
   dubbel: 'Herhaalde klik op dezelfde link door dezelfde (gepseudonimiseerde) bezoeker binnen 30 seconden.',
   niet_doorgestuurd: 'Kliks op inactieve links of via het domein van een andere app.',
   geldig: 'Menselijke kliks, zonder dubbele kliks, die zijn doorgestuurd (web) of gemeld (bellen, mailen).',
-  soort: 'web = doorklik naar een website. bellen en mailen = klik op een bel- of maillink, gemeten met een melding op de achtergrond.',
+  soort: 'web = doorklik naar een website. bellen en mailen = tik op een bel- of maillink, gemeten met een melding op de achtergrond. Een tik zegt dat de knop is aangetikt, niet dat er is gebeld of gemaild.',
   geschat_uniek: 'Benadering: aantal verschillende bezoekers per dag, opgeteld over de periode. Geen exacte telling van personen.',
 };
 

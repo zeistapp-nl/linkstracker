@@ -110,11 +110,22 @@ export function registreerRedirect(app: FastifyInstance, cache: Cache, wachtrij:
 
   /**
    * Meten met een melding. De link in de pagina blijft ongewijzigd (tel:, mailto:); de pagina meldt de klik
-   * op de achtergrond aan dit adres. Geen omleiding en geen inhoud terug, dus geen tussenpagina.
-   * GET en POST, zodat zowel het ping-attribuut als sendBeacon, fetch en een afbeeldingsverzoek werken.
+   * op de achtergrond aan dit adres (ping-attribuut: een POST). Geen omleiding en geen inhoud terug, dus geen tussenpagina.
+   * Alleen POST telt. Wie het adres opvraagt (bijvoorbeeld een zoekmachine of linkcontrole) krijgt 405 en telt nooit als klik.
    */
   app.route({
-    method: ['GET', 'POST'],
+    method: ['GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'],
+    url: '/m/:id',
+    config: { rateLimit: { groupId: 'redirect' } } as never,
+    handler: async (_req, reply) => {
+      reply.header('Allow', 'POST');
+      reply.header('Cache-Control', 'no-store, max-age=0');
+      reply.header('X-Robots-Tag', 'noindex, nofollow');
+      return reply.code(405).send();
+    },
+  });
+  app.route({
+    method: 'POST',
     url: '/m/:id',
     config: { rateLimit: { groupId: 'redirect' } } as never,
     handler: async (req, reply) => {

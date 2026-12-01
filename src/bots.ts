@@ -24,6 +24,8 @@ const BASIS: [string, RegExp][] = [
   ['monitor', /uptimerobot|pingdom|statuscake|betteruptime|better stack|n8n|site24x7/i],
   ['http_bibliotheek', /curl\/|wget\/|python-requests|python-urllib|aiohttp|httpx|go-http-client|okhttp|java\/|libwww|node-fetch|axios\/|undici|headlesschrome|phantomjs|puppeteer|playwright/i],
   ['generiek', /\b(bot|crawler|spider|preview|scanner|fetcher|scraper)\b/i],
+  // Alleen "Mozilla/5.0" zonder toestel of browser: geen echte browser stuurt dat (gezien bij geautomatiseerde linkcontroles)
+  ['kaal', /^mozilla\/\d+(\.\d+)?$/i],
 ];
 
 export interface UaOordeel {

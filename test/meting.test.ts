@@ -89,7 +89,7 @@ test('veiligheidscontrole: alleen eigen meetadressen mogen bijkomen', () => {
   assert.ok(!alleenHrefsGewijzigd(origineel, `<a href="tel:030" ping="https://go.zeistapp.nl/m/Abcdefgh">Bel</a>`), 'zonder meetadressen telt elk ping-attribuut als wijziging');
 });
 
-test('melding op het meetadres wordt als klik geteld: ping, sendBeacon en afbeeldingsverzoek', async () => {
+test('melding op het meetadres wordt als klik geteld; alleen POST telt', async () => {
   const r = await rewrite(o, { ...basis, cms_item_id: 'meld', html: `<a href="tel:0301234567">Bel</a>`, contact_meten: true });
   const id = r.json.links[0].id;
   const kop = { host: 'go.zeistapp.nl', 'user-agent': IPHONE };
@@ -104,11 +104,12 @@ test('melding op het meetadres wordt als klik geteld: ping, sendBeacon en afbeel
   assert.equal(beacon.statusCode, 204);
   const json = await o.app.inject({ method: 'POST', url: `/m/${id}`, headers: { ...kop, 'content-type': 'application/json' }, payload: 'geen json', remoteAddress: '203.0.113.12' });
   assert.equal(json.statusCode, 204);
-  // afbeeldingsverzoek
+  // het adres opvragen is geen melding: 405 en geen klik
   const get = await o.app.inject({ method: 'GET', url: `/m/${id}`, headers: kop, remoteAddress: '203.0.113.13' });
-  assert.equal(get.statusCode, 204);
+  assert.equal(get.statusCode, 405);
+  assert.equal(get.headers.allow, 'POST');
   const rijen = await kliks(id);
-  assert.equal(rijen.length, 4);
+  assert.equal(rijen.length, 3);
   assert.ok(rijen.every((k) => !k.is_bot && !k.is_dubbel && k.classificatie === 'mens' && k.bron === 'app'));
 });
 
@@ -118,9 +119,10 @@ test('dubbele melding binnen 30 seconden, bot en onbekend id', async () => {
   const kop = { host: 'go.zeistapp.nl', 'user-agent': IPHONE };
   await o.app.inject({ method: 'POST', url: `/m/${id}`, headers: kop, remoteAddress: '203.0.113.20' });
   await o.app.inject({ method: 'POST', url: `/m/${id}`, headers: kop, remoteAddress: '203.0.113.20' });
-  await o.app.inject({ method: 'GET', url: `/m/${id}`, headers: { host: 'go.zeistapp.nl', 'user-agent': 'curl/8.14.1' }, remoteAddress: '203.0.113.21' });
+  await o.app.inject({ method: 'POST', url: `/m/${id}`, headers: { host: 'go.zeistapp.nl', 'user-agent': 'curl/8.14.1' }, remoteAddress: '203.0.113.21' });
+  await o.app.inject({ method: 'POST', url: `/m/${id}`, headers: { host: 'go.zeistapp.nl', 'user-agent': 'Mozilla/5.0' }, remoteAddress: '203.0.113.22' });
   const rijen = await kliks(id);
-  assert.deepEqual(rijen.map((k) => [k.is_bot, k.is_dubbel]), [[false, false], [false, true], [true, false]]);
+  assert.deepEqual(rijen.map((k) => [k.is_bot, k.is_dubbel]), [[false, false], [false, true], [true, false], [true, false]]);
   const onbekend = await o.app.inject({ method: 'POST', url: '/m/ZZZZZZZZ', headers: kop });
   assert.equal(onbekend.statusCode, 404);
   const fout = await o.app.inject({ method: 'POST', url: '/m/te-kort', headers: kop });
@@ -132,10 +134,13 @@ test('statistieken per soort, en de dode-linkcontrole slaat bel- en maillinks ov
   const s = await o.app.inject({ method: 'GET', url: `/api/stats?van=${vandaag}&tot=${vandaag}&groep=app,soort`, headers: H });
   assert.equal(s.statusCode, 200);
   const perSoort = Object.fromEntries(s.json().rijen.map((x: { soort: string; geldig: number }) => [x.soort, x.geldig]));
-  assert.equal(perSoort.bellen, 4);
+  assert.equal(perSoort.bellen, 3);
   assert.equal(perSoort.mailen, 1);
   const week = await o.app.inject({ method: 'GET', url: `/api/rapport/week?van=${vandaag}&tot=${vandaag}`, headers: H });
   assert.ok(week.json().per_soort.some((x: { soort: string }) => x.soort === 'bellen'));
+  assert.deepEqual(week.json().per_soort_vorige, []);
+  const alleenBel = await o.app.inject({ method: 'GET', url: '/api/links?soort=bellen&limit=1000', headers: H });
+  assert.ok(alleenBel.json().links.length >= 1 && alleenBel.json().links.every((l: { soort: string }) => l.soort === 'bellen'));
   assert.ok(week.json().detail.every((x: { soort: string }) => ['bellen', 'mailen'].includes(x.soort)));
   const { rows } = await o.pool.query(
     `SELECT count(*)::int AS n FROM links l WHERE l.actief AND l.soort = 'web'`);
@@ -144,4 +149,13 @@ test('statistieken per soort, en de dode-linkcontrole slaat bel- en maillinks ov
   const gecontroleerd = await o.pool.query(`SELECT count(*)::int AS n FROM link_controles k JOIN links l ON l.id = k.link_id WHERE l.soort <> 'web'`);
   assert.equal(gecontroleerd.rows[0].n, 0);
   assert.ok(rows[0].n >= 1);
+});
+
+test('linkcontrole raakt een link niet twee keer binnen een uur', async () => {
+  const voor = await o.pool.query(`SELECT link_id, gecontroleerd FROM link_controles ORDER BY link_id`);
+  assert.ok(voor.rows.length >= 1);
+  const r = await o.app.inject({ method: 'POST', url: '/api/broken-links/check', headers: H, payload: { aantal: 1000 } });
+  assert.equal(r.statusCode, 200);
+  const na = await o.pool.query(`SELECT link_id, gecontroleerd FROM link_controles ORDER BY link_id`);
+  assert.deepEqual(na.rows, voor.rows);
 });

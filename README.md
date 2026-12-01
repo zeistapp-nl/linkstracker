@@ -19,10 +19,12 @@ Een bel- of maillink (`tel:`, `mailto:`) kan niet via een omleiding lopen: dat g
 ```
 
 - `POST /api/rewrite` met `"contact_meten": true` registreert deze links (soort `bellen` of `mailen`) en zet het `ping`-attribuut. Zonder die optie verandert er niets aan bel- en maillinks.
-- `/m/<id>` telt de melding en antwoordt met 204, zonder omleiding. Bots, dubbele kliks en bron werken zoals bij `/r/<id>`.
+- `POST /m/<id>` telt de melding en antwoordt met 204, zonder omleiding. Bots, dubbele kliks en bron werken zoals bij `/r/<id>`. Alleen POST telt; wie het adres opvraagt krijgt 405.
 - Twee keer hetzelfde nummer op één pagina geeft twee id's (volgnummer), net als bij weblinks.
 - Rapportage: groep `soort` in `GET /api/stats` (bijv. `groep=app,pagina,soort`) en `per_soort` in het weekrapport.
-- De dode-linkcontrole slaat bel- en maillinks over.
+- De dode-linkcontrole slaat bel- en maillinks over en controleert een link nooit twee keer binnen een uur. `GET /api/links?actief=true&soort=web` geeft het aantal te controleren links.
+- Het weekrapport heeft naast `per_soort` ook `per_soort_vorige`. Let op: de bestaande totalen tellen bellen en mailen mee zodra pagina's het meetadres hebben; `per_soort` geeft het cijfer voor alleen web.
+- Een tik op bellen of mailen zegt dat de knop is aangetikt, niet dat er werkelijk is gebeld of gemaild.
 
 ## Deployment (Railway)
 
