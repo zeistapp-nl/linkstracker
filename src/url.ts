@@ -63,6 +63,30 @@ export function beoordeelUrl(href: string): UrlOordeel {
   return { ok: true, url: u };
 }
 
+export type ContactSoort = 'bellen' | 'mailen';
+
+/**
+ * Herkent een bel- of maillink (tel:, mailto:) en geeft de sleutel die bepaalt of twee links
+ * hetzelfde nummer of adres hebben. Geeft null bij een leeg nummer, meerdere adressen of geen adres.
+ */
+export function contactLink(href: string): { soort: ContactSoort; sleutel: string } | null {
+  const ruw = href.trim();
+  if (ruw.length > MAX_LENGTE || /[\u0000-\u001f\u007f]/.test(ruw)) return null;
+  const decodeer = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
+  const tel = ruw.match(/^tel:(.*)$/i);
+  if (tel) {
+    // Alleen cijfers en een plus vooraan tellen; spaties, streepjes, haakjes en parameters (;ext=) niet
+    const nummer = decodeer(tel[1]).split(';')[0].replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '');
+    return /\d{3}/.test(nummer) ? { soort: 'bellen', sleutel: `tel:${nummer}` } : null;
+  }
+  const mail = ruw.match(/^mailto:([^?]*)/i);
+  if (mail) {
+    const adres = decodeer(mail[1]).trim().toLowerCase();
+    return /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(adres) ? { soort: 'mailen', sleutel: `mailto:${adres}` } : null;
+  }
+  return null;
+}
+
 export function hostVan(u: URL): string {
   return u.hostname.toLowerCase().replace(/^www\./, '');
 }

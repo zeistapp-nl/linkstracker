@@ -60,6 +60,7 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
         html: b.html as string,
         bron: typeof b.bron === 'string' ? b.bron : undefined,
         dry_run: b.dry_run === true,
+        contact_meten: b.contact_meten === true,
       }, req.client!.naam);
       return r;
     } catch (e) {
@@ -87,7 +88,7 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
       waar.push(`(l.doel_url ILIKE '%' || ${n} || '%' OR l.label ILIKE '%' || ${n} || '%' OR l.pagina_titel ILIKE '%' || ${n} || '%')`);
     }
     const { rows } = await pool.query(
-      `SELECT l.id, a.slug AS app, l.cms_item_id, l.rubriek, l.pagina_titel, l.label, l.oorspronkelijke_url, l.doel_url,
+      `SELECT l.id, a.slug AS app, l.soort, l.cms_item_id, l.rubriek, l.pagina_titel, l.label, l.oorspronkelijke_url, l.doel_url,
               l.ondernemer_id, l.handmatig_vast, l.actief, l.aangemaakt, l.bijgewerkt,
               'https://' || a.redirect_domein || '/r/' || l.id AS redirect_url,
               count(*) OVER()::int AS totaal_aantal
@@ -230,8 +231,8 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
     const f = (d: Date) => d.toISOString().slice(0, 10);
     const vorige = { van: f(new Date(van.getTime() - dagen * 86400000)), tot: f(new Date(van.getTime() - 86400000)) };
     const s = (groepen: Groep[], pp = p, limit?: number) => statistieken(pool, { van: pp.van, tot: pp.tot, groepen, limit });
-    const [perApp, perAppVorige, rubriek, bron, paginas, detail, ondernemers, controle] = await Promise.all([
-      s(['app']), s(['app'], vorige), s(['app', 'rubriek']), s(['app', 'bron']), s(['app', 'pagina'], p, 25),
+    const [perApp, perAppVorige, rubriek, bron, soort, paginas, detail, ondernemers, controle] = await Promise.all([
+      s(['app']), s(['app'], vorige), s(['app', 'rubriek']), s(['app', 'bron']), s(['app', 'soort']), s(['app', 'pagina'], p, 25),
       s(['dag', 'app', 'link', 'bron'], p, 50000), s(['app', 'ondernemer']),
       pool.query(`SELECT sleutel, sum(waarde)::bigint AS waarde FROM metriek_dag WHERE dag BETWEEN $1 AND $2 GROUP BY sleutel`, [p.van, p.tot]),
     ]);
@@ -241,7 +242,7 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
          AND ts < (($2::date) + 1)::timestamp AT TIME ZONE 'Europe/Amsterdam'`, [p.van, p.tot]);
     return {
       periode: p, vorige_periode: vorige, week: (p as { week?: string }).week, tijdzone: 'Europe/Amsterdam', toelichting: UITLEG,
-      per_app: perApp, per_app_vorige: perAppVorige, per_rubriek: rubriek, per_bron: bron, top_paginas: paginas,
+      per_app: perApp, per_app_vorige: perAppVorige, per_rubriek: rubriek, per_bron: bron, per_soort: soort, top_paginas: paginas,
       detail, ondernemers,
       integriteit: {
         ontvangen: m.ontvangen ?? 0, opgeslagen: m.opgeslagen ?? 0, verworpen: m.verworpen ?? 0,
@@ -313,11 +314,11 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
   // ---------- Export (back-up van alle originele URL's) ----------
   app.get('/api/export/links', { preHandler: vereist('lezen') }, async (_req, reply) => {
     const { rows } = await pool.query(
-      `SELECT l.id, a.slug AS app, a.redirect_domein, l.cms_item_id, l.rubriek, l.pagina_titel, l.label, l.oorspronkelijke_url, l.doel_url, l.actief, l.aangemaakt
+      `SELECT l.id, a.slug AS app, a.redirect_domein, l.soort, l.cms_item_id, l.rubriek, l.pagina_titel, l.label, l.oorspronkelijke_url, l.doel_url, l.actief, l.aangemaakt
          FROM links l JOIN apps a ON a.id = l.app_id ORDER BY a.slug, l.cms_item_id, l.id`);
-    const kol = ['id', 'app', 'redirect_url', 'cms_item_id', 'rubriek', 'pagina_titel', 'label', 'oorspronkelijke_url', 'doel_url', 'actief', 'aangemaakt'];
+    const kol = ['id', 'app', 'soort', 'redirect_url', 'cms_item_id', 'rubriek', 'pagina_titel', 'label', 'oorspronkelijke_url', 'doel_url', 'actief', 'aangemaakt'];
     const esc = (v: unknown) => { const s = v === null || v === undefined ? '' : v instanceof Date ? v.toISOString() : String(v); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-    const csv = [kol.join(','), ...rows.map((r) => kol.map((k) => esc(k === 'redirect_url' ? `https://${cache.publiekDomein || r.redirect_domein}/r/${r.id}` : r[k])).join(','))].join('\n');
+    const csv = [kol.join(','), ...rows.map((r) => kol.map((k) => esc(k === 'redirect_url' ? `https://${cache.publiekDomein || r.redirect_domein}/${r.soort === 'web' ? 'r' : 'm'}/${r.id}` : r[k])).join(','))].join('\n');
     reply.header('Content-Type', 'text/csv; charset=utf-8');
     reply.header('Content-Disposition', 'attachment; filename="links-export.csv"');
     return csv;
@@ -401,7 +402,7 @@ async function herkoppel(db: import('pg').PoolClient, appId: number, ondernemerI
     if (k.type === 'cms_item') {
       n += (await db.query(`UPDATE links SET ondernemer_id = $1 WHERE app_id = $2 AND cms_item_id = $3 AND ondernemer_id IS NULL`, [ondernemerId, appId, k.waarde])).rowCount ?? 0;
     } else {
-      const { rows: kandidaten } = await db.query(`SELECT id, doel_url FROM links WHERE app_id = $1 AND ondernemer_id IS NULL`, [appId]);
+      const { rows: kandidaten } = await db.query(`SELECT id, doel_url FROM links WHERE app_id = $1 AND ondernemer_id IS NULL AND soort = 'web'`, [appId]);
       for (const l of kandidaten) {
         try {
           if (hostVan(new URL(l.doel_url)) === k.waarde) {
@@ -416,11 +417,12 @@ async function herkoppel(db: import('pg').PoolClient, appId: number, ondernemerI
 }
 
 const UITLEG = {
-  totaal: 'Alle ontvangen GET-verzoeken op een trackinglink (inclusief bots en dubbele kliks).',
+  totaal: 'Alle ontvangen verzoeken op een trackinglink of meetadres (inclusief bots en dubbele kliks).',
   bots: 'Verzoeken van herkende bots, linkpreviews en mailscanners.',
   dubbel: 'Herhaalde klik op dezelfde link door dezelfde (gepseudonimiseerde) bezoeker binnen 30 seconden.',
   niet_doorgestuurd: 'Kliks op inactieve links of via het domein van een andere app.',
-  geldig: 'Menselijke kliks, zonder dubbele kliks, die naar de bestemming zijn doorgestuurd.',
+  geldig: 'Menselijke kliks, zonder dubbele kliks, die zijn doorgestuurd (web) of gemeld (bellen, mailen).',
+  soort: 'web = doorklik naar een website. bellen en mailen = klik op een bel- of maillink, gemeten met een melding op de achtergrond.',
   geschat_uniek: 'Benadering: aantal verschillende bezoekers per dag, opgeteld over de periode. Geen exacte telling van personen.',
 };
 

@@ -13,6 +13,8 @@ export interface GevondenLink {
   quote: '"' | "'" | '';
   label: string;
   tag: string;
+  /** Bestaand ping-attribuut (meten met een melding), met positie in de bron-HTML */
+  ping?: { waarde: string; start: number; eind: number };
 }
 
 function tekstVan(n: Node): string {
@@ -45,7 +47,9 @@ export function vindLinks(html: string): GevondenLink[] {
       const quote = (m?.[1] ?? '') as '"' | "'" | '';
       const href = attr(el, 'href') ?? '';
       const label = (tekstVan(el).replace(/\s+/g, ' ').trim() || attr(el, 'title') || attr(el, 'aria-label') || '').slice(0, 160);
-      uit.push({ href, start: loc.startOffset, eind: loc.endOffset, quote, label, tag: el.tagName });
+      const pl = el.sourceCodeLocation.attrs.ping;
+      const ping = pl ? { waarde: attr(el, 'ping') ?? '', start: pl.startOffset, eind: pl.endOffset } : undefined;
+      uit.push({ href, start: loc.startOffset, eind: loc.endOffset, quote, label, tag: el.tagName, ping });
     }
     // template-inhoud en gewone kinderen
     const tpl = (n as DefaultTreeAdapterMap['template']).content;
@@ -57,25 +61,53 @@ export function vindLinks(html: string): GevondenLink[] {
   return uit;
 }
 
-/** Vervangt alleen de opgegeven href-attributen; alle andere tekens blijven byte-voor-byte gelijk. */
-export function vervangHrefs(html: string, vervangingen: { start: number; eind: number; nieuweHref: string; quote: string }[]): string {
-  const lijst = [...vervangingen].sort((a, b) => b.start - a.start);
+interface Bewerking { start: number; eind: number; tekst: string }
+
+function pasToe(html: string, bewerkingen: Bewerking[]): string {
   let uit = html;
-  for (const v of lijst) {
-    const q = v.quote || '"';
-    const waarde = v.nieuweHref.replace(/&/g, '&amp;').replace(q === '"' ? /"/g : /'/g, q === '"' ? '&quot;' : '&#39;');
-    uit = uit.slice(0, v.start) + `href=${q}${waarde}${q}` + uit.slice(v.eind);
-  }
+  for (const b of [...bewerkingen].sort((a, z) => z.start - a.start)) uit = uit.slice(0, b.start) + b.tekst + uit.slice(b.eind);
   return uit;
 }
 
-/** Controle: is alles behalve de href-waarden identiek? */
-export function alleenHrefsGewijzigd(origineel: string, nieuw: string): boolean {
+/**
+ * Past links aan; alle andere tekens blijven byte-voor-byte gelijk.
+ * - vervangingen: de waarde van het href-attribuut wordt vervangen (web: doorsturen via de linktracker).
+ * - metingen: de href blijft staan en de link krijgt een ping-attribuut, waarmee de pagina de klik
+ *   op de achtergrond meldt (bellen en mailen). Een bestaand ping-attribuut wordt vervangen.
+ */
+export function vervangHrefs(
+  html: string,
+  vervangingen: { start: number; eind: number; nieuweHref: string; quote: string }[],
+  metingen: { link: GevondenLink; url: string }[] = [],
+): string {
+  const lijst: Bewerking[] = [];
+  for (const v of vervangingen) {
+    const q = v.quote || '"';
+    const waarde = v.nieuweHref.replace(/&/g, '&amp;').replace(q === '"' ? /"/g : /'/g, q === '"' ? '&quot;' : '&#39;');
+    lijst.push({ start: v.start, eind: v.eind, tekst: `href=${q}${waarde}${q}` });
+  }
+  for (const m of metingen) {
+    const attribuut = `ping="${m.url.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`;
+    if (m.link.ping) lijst.push({ start: m.link.ping.start, eind: m.link.ping.eind, tekst: attribuut });
+    else lijst.push({ start: m.link.eind, eind: m.link.eind, tekst: ` ${attribuut}` });
+  }
+  return pasToe(html, lijst);
+}
+
+/**
+ * Controle: is alles behalve de href-waarden identiek? Met isMeetUrl tellen ook de eigen
+ * ping-attributen (meten met een melding) niet mee; elk ander ping-attribuut wel.
+ */
+export function alleenHrefsGewijzigd(origineel: string, nieuw: string, isMeetUrl: (waarde: string) => boolean = () => false): boolean {
   const strip = (h: string) => {
-    const links = vindLinks(h);
-    let s = h;
-    for (const l of [...links].sort((a, b) => b.start - a.start)) s = s.slice(0, l.start) + 'href=""' + s.slice(l.eind);
-    return s;
+    const lijst: Bewerking[] = [];
+    for (const l of vindLinks(h)) {
+      lijst.push({ start: l.start, eind: l.eind, tekst: 'href=""' });
+      if (l.ping && isMeetUrl(l.ping.waarde)) {
+        lijst.push({ start: h[l.ping.start - 1] === ' ' ? l.ping.start - 1 : l.ping.start, eind: l.ping.eind, tekst: '' });
+      }
+    }
+    return pasToe(h, lijst);
   };
   return strip(origineel) === strip(nieuw);
 }

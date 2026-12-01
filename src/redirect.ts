@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { Cache } from './cache.js';
+import type { Cache, LinkInfo } from './cache.js';
 import type { KlikWachtrij } from './wachtrij.js';
 import { normaliseerBron } from './config.js';
 
@@ -29,6 +29,18 @@ main{max-width:420px;text-align:center}h1{font-size:22px;margin:0 0 12px}p{font-
 <body><main><h1>Deze link is niet meer beschikbaar</h1><p>Ga terug naar ${naam} om verder te kijken.</p></main></body></html>`);
 }
 
+type Classificatie = 'normaal' | 'inactief' | 'domein_mismatch' | 'neutrale_host';
+
+function classificeer(cache: Cache, host: string, link: LinkInfo): Classificatie {
+  const hostApp = cache.appsPerDomein.get(host);
+  if (!link.actief) return 'inactief';
+  // Link van app A via domein van app B: telt niet
+  if (hostApp && hostApp.id !== link.appId) return 'domein_mismatch';
+  // Bijv. het *.up.railway.app-adres vóór DNS: telt, maar herkenbaar geregistreerd
+  if (!hostApp && !(cache.publiekDomein && host === cache.publiekDomein)) return 'neutrale_host';
+  return 'normaal';
+}
+
 export function registreerRedirect(app: FastifyInstance, cache: Cache, wachtrij: KlikWachtrij) {
   app.route({
     method: ['GET', 'HEAD'],
@@ -41,7 +53,6 @@ export function registreerRedirect(app: FastifyInstance, cache: Cache, wachtrij:
       const id = (req.params as { id: string }).id;
       const host = hostZonderPoort(req);
       const hostApp = cache.appsPerDomein.get(host);
-      const gedeeldAdres = !!cache.publiekDomein && host === cache.publiekDomein;
 
       if (!ID.test(id)) {
         wachtrij.tellers.onbekend_id++;
@@ -62,19 +73,8 @@ export function registreerRedirect(app: FastifyInstance, cache: Cache, wachtrij:
 
       const linkApp = cache.apps.get(link.appId);
       let doel: string | null = link.doelUrl;
-      let classificatie: 'normaal' | 'inactief' | 'domein_mismatch' | 'neutrale_host' = 'normaal';
-
-      if (!link.actief) {
-        classificatie = 'inactief';
-        doel = null;
-      } else if (hostApp && hostApp.id !== link.appId) {
-        // Link van app A via domein van app B: niet doorsturen
-        classificatie = 'domein_mismatch';
-        doel = null;
-      } else if (!hostApp && !gedeeldAdres) {
-        // Bijv. het *.up.railway.app-adres vóór DNS: doorsturen, maar herkenbaar registreren
-        classificatie = 'neutrale_host';
-      }
+      let classificatie = classificeer(cache, host, link);
+      if (classificatie === 'inactief' || classificatie === 'domein_mismatch') doel = null;
 
       // Redirectlus voorkomen: bestemming mag nooit naar een eigen redirectdomein wijzen
       if (doel) {
@@ -101,6 +101,49 @@ export function registreerRedirect(app: FastifyInstance, cache: Cache, wachtrij:
       }
       if (!doel) return geenBestemming(reply, (hostApp ?? linkApp)?.naam, 410);
       return reply.redirect(doel, 302);
+    },
+  });
+
+  // Een melding heeft geen bruikbare inhoud: elk type aannemen en negeren (ping stuurt text/ping, sendBeacon niets)
+  app.removeAllContentTypeParsers();
+  app.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: 4096 }, (_req, _inhoud, klaar) => klaar(null, undefined));
+
+  /**
+   * Meten met een melding. De link in de pagina blijft ongewijzigd (tel:, mailto:); de pagina meldt de klik
+   * op de achtergrond aan dit adres. Geen omleiding en geen inhoud terug, dus geen tussenpagina.
+   * GET en POST, zodat zowel het ping-attribuut als sendBeacon, fetch en een afbeeldingsverzoek werken.
+   */
+  app.route({
+    method: ['GET', 'POST'],
+    url: '/m/:id',
+    config: { rateLimit: { groupId: 'redirect' } } as never,
+    handler: async (req, reply) => {
+      reply.header('Cache-Control', 'no-store, max-age=0');
+      reply.header('X-Robots-Tag', 'noindex, nofollow');
+      reply.header('Access-Control-Allow-Origin', '*');
+      const id = (req.params as { id: string }).id;
+      let link: LinkInfo | null = null;
+      if (ID.test(id)) {
+        try {
+          link = await cache.zoek(id);
+        } catch {
+          return reply.code(503).send();
+        }
+      }
+      if (!link) {
+        wachtrij.tellers.onbekend_id++;
+        return reply.code(404).send();
+      }
+      wachtrij.plaats({
+        linkId: link.id,
+        appId: link.appId,
+        ts: new Date(),
+        ip: req.ip,
+        ua: req.headers['user-agent'],
+        bron: normaliseerBron((req.query as { b?: string }).b),
+        classificatie: classificeer(cache, hostZonderPoort(req), link),
+      });
+      return reply.code(204).send();
     },
   });
 }

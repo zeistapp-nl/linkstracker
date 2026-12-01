@@ -40,6 +40,24 @@ paths:
       security: []
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
       responses: { '302': { description: Redirect } }
+  /m/{id}:
+    get:
+      summary: Melding van een klik op een bel- of maillink, zonder omleiding
+      description: >-
+        De link in de pagina houdt zijn eigen href (tel:, mailto:) en meldt de klik op de achtergrond
+        aan dit adres, met het ping-attribuut. GET en POST worden beide geteld; de inhoud wordt genegeerd.
+      security: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9]{8}$' } }
+        - { name: b, in: query, schema: { type: string, enum: [app, nieuwsbrief, social, campagne, web] }, description: Bron. }
+      responses:
+        '204': { description: Geteld, geen inhoud }
+        '404': { description: Onbekend id }
+    post:
+      summary: Zelfde als GET (ping-attribuut en sendBeacon sturen een POST)
+      security: []
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { '204': { description: Geteld, geen inhoud }, '404': { description: Onbekend id } }
   /health:
     get:
       summary: Healthcheck
@@ -64,6 +82,12 @@ paths:
                 html: { type: string }
                 bron: { type: string, enum: [app, nieuwsbrief, social, campagne, web], default: app }
                 dry_run: { type: boolean, default: false }
+                contact_meten:
+                  type: boolean
+                  default: false
+                  description: >-
+                    Ook bel- en maillinks (tel:, mailto:) registreren. De href blijft staan en de link krijgt
+                    ping="https://<adres>/m/<id>". Zonder deze optie blijven die links ongemoeid.
       responses:
         '200':
           description: Resultaat. In modus dry_run of uit is html ongewijzigd.

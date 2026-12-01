@@ -3,7 +3,7 @@ import type { Pool } from './db.js';
 import type { Cache, AppInfo } from './cache.js';
 import { config, normaliseerBron } from './config.js';
 import { vindLinks, vervangHrefs, alleenHrefsGewijzigd } from './html.js';
-import { beoordeelUrl, sleutelUrl, metUtm, slugCampagne, hostVan } from './url.js';
+import { beoordeelUrl, contactLink, sleutelUrl, metUtm, slugCampagne, hostVan, type ContactSoort } from './url.js';
 
 const ALFABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
 export function nieuwId(): string {
@@ -20,6 +20,8 @@ export interface RewriteInvoer {
   html: string;
   bron?: string;
   dry_run?: boolean;
+  /** Ook bel- en maillinks (tel:, mailto:) registreren en laten meten met een melding. Standaard uit. */
+  contact_meten?: boolean;
 }
 
 export interface RewriteLink {
@@ -29,6 +31,7 @@ export interface RewriteLink {
   oorspronkelijke_url: string;
   doel_url?: string;
   reden?: string;
+  soort?: 'web' | ContactSoort;
 }
 
 export interface RewriteUitvoer {
@@ -72,12 +75,38 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
   const eigenDomeinen = new Map<string, AppInfo>();
   for (const a of cache.apps.values()) eigenDomeinen.set(a.domein.toLowerCase(), a);
 
-  type Kandidaat = { idx: number; url: URL; sleutel: string; volgnr: number; label: string; ruw: string };
+  // Een eigen meetadres: https://<adres van de linktracker>/m/<id>
+  const isMeetUrl = (waarde: string): boolean => {
+    try {
+      const u = new URL(waarde.trim());
+      return cache.isEigenHost(u.hostname) && /^\/m\/[A-Za-z0-9]{8}$/.test(u.pathname);
+    } catch {
+      return false;
+    }
+  };
+
+  /** url ontbreekt bij een bel- of maillink: daar blijft de href staan en wordt de klik gemeld. */
+  type Kandidaat = { idx: number; soort: 'web' | ContactSoort; url?: URL; sleutel: string; volgnr: number; label: string; ruw: string };
   const kandidaten: Kandidaat[] = [];
   const telling = new Map<string, number>();
+  const volgende = (sleutel: string) => {
+    const volgnr = (telling.get(sleutel) ?? 0) + 1;
+    telling.set(sleutel, volgnr);
+    return volgnr;
+  };
 
   gevonden.forEach((l, idx) => {
     const ruw = l.href;
+    const contact = invoer.contact_meten ? contactLink(ruw) : null;
+    if (contact) {
+      if (l.ping && !isMeetUrl(l.ping.waarde)) {
+        resultaat[idx] = { id: null, status: 'overgeslagen', label: l.label, oorspronkelijke_url: ruw, reden: 'bestaand_ping_attribuut', soort: contact.soort };
+        waarschuwingen.push(`Link "${l.label || ruw.slice(0, 60)}" niet gemeten: heeft al een ander ping-attribuut`);
+        return;
+      }
+      kandidaten.push({ idx, soort: contact.soort, sleutel: contact.sleutel, volgnr: volgende(contact.sleutel), label: l.label, ruw });
+      return;
+    }
     const oordeel = beoordeelUrl(ruw);
     if (!oordeel.ok) {
       const stil = STIL_OVERSLAAN.test(oordeel.reden);
@@ -99,13 +128,12 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
       return;
     }
     const sleutel = sleutelUrl(oordeel.url);
-    const volgnr = (telling.get(sleutel) ?? 0) + 1;
-    telling.set(sleutel, volgnr);
-    kandidaten.push({ idx, url: oordeel.url, sleutel, volgnr, label: l.label, ruw });
+    kandidaten.push({ idx, soort: 'web', url: oordeel.url, sleutel, volgnr: volgende(sleutel), label: l.label, ruw });
   });
 
   const db = await pool.connect();
   const vervangingen: { start: number; eind: number; nieuweHref: string; quote: string }[] = [];
+  const metingen: { link: (typeof gevonden)[number]; url: string }[] = [];
   let nieuw = 0;
   let bestaand = 0;
   const cacheUpdates: { id: string; doel: string }[] = [];
@@ -118,16 +146,19 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
       [app.id, itemId],
     );
     const bekend = new Map(bestaandeRijen.map((r) => [`${r.sleutel_url}|${r.volgnr}`, r]));
-    const ondernemer = await zoekOndernemers(db, app.id, itemId, kandidaten.map((k) => hostVan(k.url)));
+    const ondernemer = await zoekOndernemers(db, app.id, itemId, kandidaten.flatMap((k) => (k.url ? [hostVan(k.url)] : [])));
 
     for (const k of kandidaten) {
-      const doel = metUtm(k.url, {
-        source: app.utmSource,
-        medium: bron,
-        campaign: slugCampagne(invoer.rubriek),
-        uitzonderingen: config.utmUitzonderingen,
-      }).url;
-      const ondernemerId = ondernemer.perCmsItem ?? ondernemer.perHost.get(hostVan(k.url)) ?? null;
+      // Bel- en maillinks: de bestemming is de href zelf, zonder UTM
+      const doel = k.url
+        ? metUtm(k.url, {
+            source: app.utmSource,
+            medium: bron,
+            campaign: slugCampagne(invoer.rubriek),
+            uitzonderingen: config.utmUitzonderingen,
+          }).url
+        : k.ruw.trim();
+      const ondernemerId = ondernemer.perCmsItem ?? (k.url ? ondernemer.perHost.get(hostVan(k.url)) : undefined) ?? null;
       const oud = bekend.get(`${k.sleutel}|${k.volgnr}`);
       let id: string;
       let doelGebruikt = doel;
@@ -146,38 +177,40 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
           [id, invoer.rubriek ?? null, invoer.pagina_titel ?? null, k.label || null, k.ruw, doelGebruikt, ondernemerId],
         );
       } else {
-        id = await voegToe(db, [app.id, itemId, invoer.rubriek ?? null, invoer.pagina_titel ?? null, k.sleutel, k.volgnr, k.ruw, doel, k.label || null, ondernemerId]);
+        id = await voegToe(db, [app.id, itemId, invoer.rubriek ?? null, invoer.pagina_titel ?? null, k.sleutel, k.volgnr, k.ruw, doel, k.label || null, ondernemerId, k.soort]);
         nieuw++;
       }
       cacheUpdates.push({ id, doel: doelGebruikt });
-      const redirect = `https://${cache.linkDomein(app)}/r/${id}${bron === 'app' ? '' : `?b=${bron}`}`;
+      const adres = `https://${cache.linkDomein(app)}/${k.soort === 'web' ? 'r' : 'm'}/${id}${bron === 'app' ? '' : `?b=${bron}`}`;
       const g = gevonden[k.idx];
-      vervangingen.push({ start: g.start, eind: g.eind, nieuweHref: redirect, quote: g.quote });
-      resultaat[k.idx] = { id: modus === 'aan' || oud ? id : null, status: oud ? 'bestaand' : 'nieuw', label: k.label, oorspronkelijke_url: k.ruw, doel_url: doelGebruikt };
+      if (k.soort === 'web') vervangingen.push({ start: g.start, eind: g.eind, nieuweHref: adres, quote: g.quote });
+      else metingen.push({ link: g, url: adres });
+      resultaat[k.idx] = { id: modus === 'aan' || oud ? id : null, status: oud ? 'bestaand' : 'nieuw', label: k.label, oorspronkelijke_url: k.ruw, doel_url: doelGebruikt, soort: k.soort };
     }
 
-    const nieuweHtml = vervangHrefs(invoer.html, vervangingen);
-    if (!alleenHrefsGewijzigd(invoer.html, nieuweHtml)) {
+    const gewijzigd = vervangingen.length + metingen.length;
+    const nieuweHtml = vervangHrefs(invoer.html, vervangingen, metingen);
+    if (!alleenHrefsGewijzigd(invoer.html, nieuweHtml, isMeetUrl)) {
       throw new RewriteFout(500, 'Veiligheidscontrole: herschreven HTML wijkt buiten de links af; niets opgeslagen');
     }
     await db.query(
       `INSERT INTO verwerkingen (app_id, cms_item_id, bron, modus, gevonden, gewijzigd, nieuw, waarschuwingen, client)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-      [app.id, itemId, bron, modus, gevonden.length, vervangingen.length, nieuw, JSON.stringify(waarschuwingen), client],
+      [app.id, itemId, bron, modus, gevonden.length, gewijzigd, nieuw, JSON.stringify(waarschuwingen), client],
     );
     if (modus === 'aan') {
       await db.query('COMMIT');
       for (const u of cacheUpdates) cache.zet({ id: u.id, appId: app.id, doelUrl: u.doel, actief: true });
-      return { html: nieuweHtml, modus, gevonden: gevonden.length, gewijzigd: vervangingen.length, nieuw, bestaand, links: resultaat.filter(Boolean), waarschuwingen };
+      return { html: nieuweHtml, modus, gevonden: gevonden.length, gewijzigd, nieuw, bestaand, links: resultaat.filter(Boolean), waarschuwingen };
     }
     // dry_run: alles terugdraaien, maar wel vastleggen dat er een proefverwerking was
     await db.query('ROLLBACK');
     await pool.query(
       `INSERT INTO verwerkingen (app_id, cms_item_id, bron, modus, gevonden, gewijzigd, nieuw, waarschuwingen, client)
        VALUES ($1,$2,$3,'dry_run',$4,$5,$6,$7,$8)`,
-      [app.id, itemId, bron, gevonden.length, vervangingen.length, nieuw, JSON.stringify(waarschuwingen), client],
+      [app.id, itemId, bron, gevonden.length, gewijzigd, nieuw, JSON.stringify(waarschuwingen), client],
     );
-    return { html: invoer.html, modus, gevonden: gevonden.length, gewijzigd: 0, nieuw, bestaand, links: resultaat.filter(Boolean), waarschuwingen: [...waarschuwingen, `proefmodus: ${vervangingen.length} link(s) zouden worden herschreven`] };
+    return { html: invoer.html, modus, gevonden: gevonden.length, gewijzigd: 0, nieuw, bestaand, links: resultaat.filter(Boolean), waarschuwingen: [...waarschuwingen, `proefmodus: ${gewijzigd} link(s) zouden worden herschreven`] };
   } catch (e) {
     await db.query('ROLLBACK').catch(() => {});
     throw e;
@@ -192,8 +225,8 @@ async function voegToe(db: import('pg').PoolClient, waarden: unknown[]): Promise
     try {
       await db.query('SAVEPOINT nieuw_id');
       await db.query(
-        `INSERT INTO links (id, app_id, cms_item_id, rubriek, pagina_titel, sleutel_url, volgnr, oorspronkelijke_url, doel_url, label, ondernemer_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+        `INSERT INTO links (id, app_id, cms_item_id, rubriek, pagina_titel, sleutel_url, volgnr, oorspronkelijke_url, doel_url, label, ondernemer_id, soort)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
         [id, ...waarden],
       );
       await db.query('RELEASE SAVEPOINT nieuw_id');

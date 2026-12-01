@@ -10,6 +10,20 @@ Centrale linktracking voor ZeistApp, GooiseMerenApp en volgende lokale apps. Eé
 4. De gebruiker klikt in de app, de service stuurt direct door (302) en registreert de klik asynchroon.
 5. Elke maandag 07:00 zet n8n de cijfers in Google Sheets.
 
+## Bellen en mailen meten
+
+Een bel- of maillink (`tel:`, `mailto:`) kan niet via een omleiding lopen: dat geeft in de app een tussenpagina. Daarom blijft de href staan en meldt de pagina de klik op de achtergrond:
+
+```
+<a href="tel:0301234567" ping="https://go.<app>/m/<id>">Bel ons</a>
+```
+
+- `POST /api/rewrite` met `"contact_meten": true` registreert deze links (soort `bellen` of `mailen`) en zet het `ping`-attribuut. Zonder die optie verandert er niets aan bel- en maillinks.
+- `/m/<id>` telt de melding en antwoordt met 204, zonder omleiding. Bots, dubbele kliks en bron werken zoals bij `/r/<id>`.
+- Twee keer hetzelfde nummer op één pagina geeft twee id's (volgnummer), net als bij weblinks.
+- Rapportage: groep `soort` in `GET /api/stats` (bijv. `groep=app,pagina,soort`) en `per_soort` in het weekrapport.
+- De dode-linkcontrole slaat bel- en maillinks over.
+
 ## Deployment (Railway)
 
 - Service: deze repository, `railway.json` regelt build, start en healthcheck (`/health`).

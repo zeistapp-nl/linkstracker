@@ -86,7 +86,7 @@ export async function controleer(doel: string, timeoutMs = 10000): Promise<{ res
 export async function controleerPortie(pool: Pool, aantal: number, gelijktijdig = 6) {
   const { rows } = await pool.query(
     `SELECT l.id, l.doel_url FROM links l LEFT JOIN link_controles k ON k.link_id = l.id
-      WHERE l.actief ORDER BY k.gecontroleerd NULLS FIRST LIMIT $1`,
+      WHERE l.actief AND l.soort = 'web' ORDER BY k.gecontroleerd NULLS FIRST LIMIT $1`,
     [aantal],
   );
   // Zelfde bestemming maar één keer opvragen
