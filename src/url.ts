@@ -75,8 +75,8 @@ export function contactLink(href: string): { soort: ContactSoort; sleutel: strin
   const decodeer = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
   const tel = ruw.match(/^tel:(.*)$/i);
   if (tel) {
-    // Alleen cijfers en een plus vooraan tellen; spaties, streepjes, haakjes en parameters (;ext=) niet
-    const nummer = decodeer(tel[1]).split(';')[0].replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '');
+    // Alleen cijfers en een plus vooraan tellen; spaties, streepjes, haakjes en wat na ; of ? komt (;ext=, ?text=) niet
+    const nummer = decodeer(tel[1].split(/[;?]/)[0]).replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '');
     return /\d{3}/.test(nummer) ? { soort: 'bellen', sleutel: `tel:${nummer}` } : null;
   }
   const mail = ruw.match(/^mailto:([^?]*)/i);

@@ -24,6 +24,7 @@ test('bel- en maillinks worden herkend en genormaliseerd', () => {
   assert.deepEqual(contactLink('tel:030 - 123 45 67'), { soort: 'bellen', sleutel: 'tel:0301234567' });
   assert.deepEqual(contactLink('TEL:+31%2030%201234567'), { soort: 'bellen', sleutel: 'tel:+31301234567' });
   assert.deepEqual(contactLink('tel:(030)1234567;ext=12'), { soort: 'bellen', sleutel: 'tel:0301234567' });
+  assert.deepEqual(contactLink('tel:0612345678?text=Aanvraag%2024%20uur'), { soort: 'bellen', sleutel: 'tel:0612345678' });
   assert.deepEqual(contactLink('mailto:Info@Voorbeeld.nl?subject=Vraag'), { soort: 'mailen', sleutel: 'mailto:info@voorbeeld.nl' });
   assert.equal(contactLink('tel:'), null);
   assert.equal(contactLink('mailto:'), null);
