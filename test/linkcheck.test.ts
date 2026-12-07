@@ -20,6 +20,9 @@ before(async () => {
     if (p === '/lus1') return res.writeHead(302, { Location: '/lus2' }).end();
     if (p === '/lus2') return res.writeHead(302, { Location: '/lus1' }).end();
     if (p === '/door') return res.writeHead(301, { Location: '/ok' }).end();
+    // HEAD verwijst eindeloos naar zichzelf, GET geeft gewoon de pagina
+    if (p === '/headlus') return req.method === 'HEAD' ? res.writeHead(302, { Location: '/headlus' }).end() : res.writeHead(200).end('ok');
+    if (p === '/naarheadlus') return res.writeHead(302, { Location: '/headlus' }).end();
     if (p === '/traag') return; // nooit antwoorden
     res.writeHead(500).end();
   });
@@ -39,6 +42,8 @@ test('classificatie van bestemmingen', async () => {
   assert.equal((await controleer(`${basis}/fout`)).resultaat, 'tijdelijk', '5xx is nooit definitief');
   assert.equal((await controleer(`${basis}/verboden`)).resultaat, 'tijdelijk', '403 is nooit definitief');
   assert.equal((await controleer(`${basis}/lus1`)).resultaat, 'loop');
+  assert.equal((await controleer(`${basis}/headlus`)).resultaat, 'ok', 'lus alleen bij HEAD: met GET werkt de pagina');
+  assert.equal((await controleer(`${basis}/naarheadlus`)).resultaat, 'ok', 'omleiding naar een pagina met HEAD-lus');
   assert.equal((await controleer(`${basis}/traag`, 500)).resultaat, 'timeout');
 });
 

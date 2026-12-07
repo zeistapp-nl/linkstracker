@@ -145,6 +145,11 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
             [id, v, oud[v] === null ? null : String(oud[v]), set[v] === null ? null : String(set[v]), req.client!.naam]);
         }
       }
+      // Nieuwe bestemming: het oude controleresultaat gaat over de vorige bestemming en vervalt.
+      // De link komt daardoor als eerste aan de beurt bij de volgende linkcontrole.
+      if (set.doel_url !== undefined && String(oud.doel_url) !== String(set.doel_url)) {
+        await db.query(`DELETE FROM link_controles WHERE link_id = $1`, [id]);
+      }
       const { rows: nieuw } = await db.query(`SELECT * FROM links WHERE id = $1`, [id]);
       await db.query('COMMIT');
       cache.zet({ id, appId: nieuw[0].app_id, doelUrl: nieuw[0].doel_url, actief: nieuw[0].actief });

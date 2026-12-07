@@ -128,6 +128,21 @@ test('handmatig vastgezette bestemming wordt niet overschreven door herverwerkin
   assert.ok(r2.json.waarschuwingen.some((w: string) => w.includes('vastgezette')));
 });
 
+test('nieuwe bestemming: het oude controleresultaat vervalt', async () => {
+  const r = await rewrite(o, { ...basis, cms_item_id: 'kapot', html: `<a href="https://kapot.nl/weg">K</a>` });
+  const id = r.json.links[0].id;
+  await o.pool.query(
+    `INSERT INTO link_controles (link_id, gecontroleerd, resultaat, http_status, opeenvolgend_fout, eerste_fout) VALUES ($1, now(), 'definitief', 404, 3, now())`, [id]);
+  const lijst = async () => (await o.app.inject({ method: 'GET', url: '/api/broken-links?app=zeist', headers: H })).json().rijen.filter((x: { link_id: string }) => x.link_id === id).length;
+  assert.equal(await lijst(), 1);
+  // Alleen een andere eigenschap wijzigen laat het resultaat staan
+  await o.app.inject({ method: 'PATCH', url: `/api/links/${id}`, headers: H, payload: { label: 'Nieuw label' } });
+  assert.equal(await lijst(), 1);
+  const p = await o.app.inject({ method: 'PATCH', url: `/api/links/${id}`, headers: H, payload: { doel_url: 'https://kapot.nl/hersteld' } });
+  assert.equal(p.statusCode, 200);
+  assert.equal(await lijst(), 0);
+});
+
 test('autorisatie: zonder sleutel 401, leesrecht mag niet herschrijven', async () => {
   const z = await o.app.inject({ method: 'POST', url: '/api/rewrite', payload: { ...basis, html: '' } });
   assert.equal(z.statusCode, 401);

@@ -50,19 +50,23 @@ function verzoek(url: URL, methode: 'HEAD' | 'GET', timeoutMs: number): Promise<
   });
 }
 
-export async function controleer(doel: string, timeoutMs = 10000): Promise<{ resultaat: Resultaat; status?: number; detail?: string }> {
+/**
+ * Een lus telt pas als kapot wanneer hij ook met GET optreedt. Sommige sites sturen een HEAD-verzoek eindeloos
+ * naar zichzelf door, terwijl een bezoeker (GET) gewoon de pagina krijgt.
+ */
+export async function controleer(doel: string, timeoutMs = 10000, alleenGet = false): Promise<{ resultaat: Resultaat; status?: number; detail?: string }> {
   let huidig = doel;
   const gezien = new Set<string>();
   for (let hop = 0; hop < 8; hop++) {
     const o = privéToestaan && /^http:\/\/127\.0\.0\.1:/.test(huidig) ? { ok: true as const, url: new URL(huidig) } : beoordeelUrl(huidig);
     if (!o.ok) return { resultaat: 'ongeldig', detail: `${o.reden} (${huidig.slice(0, 200)})` };
-    if (gezien.has(huidig)) return { resultaat: 'loop', detail: huidig.slice(0, 200) };
+    if (gezien.has(huidig)) return alleenGet ? { resultaat: 'loop', detail: huidig.slice(0, 200) } : controleer(doel, timeoutMs, true);
     gezien.add(huidig);
     let a: Antwoord;
     try {
-      a = await verzoek(o.url, 'HEAD', timeoutMs);
+      a = await verzoek(o.url, alleenGet ? 'GET' : 'HEAD', timeoutMs);
       // Veel sites blokkeren HEAD: dan met GET opnieuw
-      if ([400, 403, 404, 405, 406, 429, 501, 503].includes(a.status)) a = await verzoek(o.url, 'GET', timeoutMs);
+      if (!alleenGet && [400, 403, 404, 405, 406, 429, 501, 503].includes(a.status)) a = await verzoek(o.url, 'GET', timeoutMs);
     } catch (e) {
       const code = (e as { code?: string }).code ?? '';
       if (code === 'ENOTFOUND') return { resultaat: 'dns', detail: code };
@@ -79,7 +83,7 @@ export async function controleer(doel: string, timeoutMs = 10000): Promise<{ res
     // 401/403/429/5xx en overige: niet als verlopen behandelen
     return { resultaat: 'tijdelijk', status: a.status };
   }
-  return { resultaat: 'loop', detail: 'meer dan 8 doorverwijzingen' };
+  return alleenGet ? { resultaat: 'loop', detail: 'meer dan 8 doorverwijzingen' } : controleer(doel, timeoutMs, true);
 }
 
 /**
