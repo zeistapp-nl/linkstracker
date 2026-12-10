@@ -42,3 +42,12 @@ export class DagSleutels {
 export function ipHash(sleutel: Buffer, ip: string, uaKlasse: string): string {
   return createHmac('sha256', sleutel).update(`${ip}|${uaKlasse}`).digest('base64url').slice(0, 22);
 }
+
+/**
+ * Kenmerk van één toestel binnen één dag, fijner dan ip_hash: IP-adres, volledige user-agent en taalinstelling.
+ * Alleen in het geheugen gebruikt (dubbele tik, uitbarsting van automatisch verkeer); wordt nergens opgeslagen.
+ * Twee toestellen achter hetzelfde wifi-adres met een andere user-agent of taal zijn zo uit elkaar te houden.
+ */
+export function toestelHash(sleutel: Buffer, ip: string, ua: string | undefined, taal: string | undefined): string {
+  return createHmac('sha256', sleutel).update(`${ip}|${(ua ?? '').trim()}|${(taal ?? '').trim().toLowerCase()}`).digest('base64url').slice(0, 22);
+}

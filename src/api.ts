@@ -82,6 +82,8 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
     if (q.rubriek) voeg('l.rubriek = ?', q.rubriek);
     if (q.ondernemer_id) voeg('l.ondernemer_id = ?', Number(q.ondernemer_id));
     if (q.actief) voeg('l.actief = ?', q.actief === 'true');
+    // op_pagina=true: alleen links die bij de laatste verwerking nog in de pagina stonden
+    if (q.op_pagina) voeg('l.op_pagina = ?', q.op_pagina === 'true');
     // web, bellen of mailen; de dagelijkse linkcontrole telt met soort=web het aantal te controleren links
     if (q.soort) voeg('l.soort = ?', q.soort);
     if (q.zoek) {
@@ -92,6 +94,7 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
     const { rows } = await pool.query(
       `SELECT l.id, a.slug AS app, l.soort, l.cms_item_id, l.rubriek, l.pagina_titel, l.label, l.oorspronkelijke_url, l.doel_url,
               l.ondernemer_id, l.handmatig_vast, l.actief, l.aangemaakt, l.bijgewerkt,
+              l.volgnr, l.campagne, l.op_pagina,
               'https://' || a.redirect_domein || '/r/' || l.id AS redirect_url,
               count(*) OVER()::int AS totaal_aantal
          FROM links l JOIN apps a ON a.id = l.app_id
@@ -321,9 +324,9 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
   // ---------- Export (back-up van alle originele URL's) ----------
   app.get('/api/export/links', { preHandler: vereist('lezen') }, async (_req, reply) => {
     const { rows } = await pool.query(
-      `SELECT l.id, a.slug AS app, a.redirect_domein, l.soort, l.cms_item_id, l.rubriek, l.pagina_titel, l.label, l.oorspronkelijke_url, l.doel_url, l.actief, l.aangemaakt
+      `SELECT l.id, a.slug AS app, a.redirect_domein, l.soort, l.cms_item_id, l.rubriek, l.pagina_titel, l.label, l.oorspronkelijke_url, l.doel_url, l.actief, l.aangemaakt, l.volgnr, l.campagne, l.op_pagina
          FROM links l JOIN apps a ON a.id = l.app_id ORDER BY a.slug, l.cms_item_id, l.id`);
-    const kol = ['id', 'app', 'soort', 'redirect_url', 'cms_item_id', 'rubriek', 'pagina_titel', 'label', 'oorspronkelijke_url', 'doel_url', 'actief', 'aangemaakt'];
+    const kol = ['id', 'app', 'soort', 'redirect_url', 'cms_item_id', 'rubriek', 'pagina_titel', 'label', 'oorspronkelijke_url', 'doel_url', 'actief', 'aangemaakt', 'volgnr', 'campagne', 'op_pagina'];
     const esc = (v: unknown) => { const s = v === null || v === undefined ? '' : v instanceof Date ? v.toISOString() : String(v); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
     const csv = [kol.join(','), ...rows.map((r) => kol.map((k) => esc(k === 'redirect_url' ? `https://${cache.publiekDomein || r.redirect_domein}/${r.soort === 'web' ? 'r' : 'm'}/${r.id}` : r[k])).join(','))].join('\n');
     reply.header('Content-Type', 'text/csv; charset=utf-8');
@@ -425,8 +428,8 @@ async function herkoppel(db: import('pg').PoolClient, appId: number, ondernemerI
 
 const UITLEG = {
   totaal: 'Alle ontvangen kliks op een trackinglink en meldingen op een meetadres (inclusief bots en dubbele kliks).',
-  bots: 'Verzoeken van herkende bots, linkpreviews en mailscanners.',
-  dubbel: 'Herhaalde klik op dezelfde link door dezelfde (gepseudonimiseerde) bezoeker binnen 30 seconden.',
+  bots: 'Verzoeken van herkende bots, linkpreviews en mailscanners, en uitbarstingen: één toestel dat binnen korte tijd op veel verschillende links klikt.',
+  dubbel: `Herhaalde klik op dezelfde link vanaf hetzelfde toestel binnen ${config.dubbelVensterMs / 1000} seconden.`,
   niet_doorgestuurd: 'Kliks op inactieve links of via het domein van een andere app.',
   geldig: 'Menselijke kliks, zonder dubbele kliks, die zijn doorgestuurd (web) of gemeld (bellen, mailen).',
   soort: 'web = doorklik naar een website. bellen en mailen = tik op een bel- of maillink, gemeten met een melding op de achtergrond. Een tik zegt dat de knop is aangetikt, niet dat er is gebeld of gemaild.',

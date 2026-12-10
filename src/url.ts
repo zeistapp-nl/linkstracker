@@ -112,6 +112,29 @@ export function sleutelUrl(u: URL): string {
 }
 
 /**
+ * Campagne zoals de redactie hem in de link zette: utm_campaign, met |utm_content erachter als die er is.
+ * Leeg als de link geen van beide heeft. Een andere campagne op dezelfde plek van een pagina is een nieuwe plaatsing.
+ * utm_source en utm_medium tellen niet mee, en ook niet de UTM die de linktracker zelf toevoegt.
+ */
+export function campagneVan(u: URL): string {
+  let campagne = '';
+  let inhoud = '';
+  for (const [n, v] of u.searchParams) {
+    const k = n.toLowerCase();
+    if (k === 'utm_campaign' && !campagne) campagne = v.trim();
+    else if (k === 'utm_content' && !inhoud) inhoud = v.trim();
+  }
+  if (!campagne && !inhoud) return '';
+  return (inhoud ? `${campagne}|${inhoud}` : campagne).slice(0, 200);
+}
+
+/** Campagne van een opgeslagen (oorspronkelijke) URL; leeg als het geen geldige weblink is. */
+export function campagneVanTekst(url: string): string {
+  const o = beoordeelUrl(url);
+  return o.ok ? campagneVan(o.url) : '';
+}
+
+/**
  * Voegt UTM toe als de link er nog geen heeft en de host niet is uitgezonderd.
  * Bestaande UTM's blijven ongemoeid: de redactie heeft ze bewust gezet.
  */

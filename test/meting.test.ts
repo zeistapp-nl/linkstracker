@@ -113,7 +113,7 @@ test('melding op het meetadres wordt als klik geteld; alleen POST telt', async (
   assert.ok(rijen.every((k) => !k.is_bot && !k.is_dubbel && k.classificatie === 'mens' && k.bron === 'app'));
 });
 
-test('dubbele melding binnen 30 seconden, bot en onbekend id', async () => {
+test('dubbele melding binnen het venster, bot en onbekend id', async () => {
   const r = await rewrite(o, { ...basis, cms_item_id: 'dub', html: `<a href="mailto:info@voorbeeld.nl">Mail</a>`, contact_meten: true });
   const id = r.json.links[0].id;
   const kop = { host: 'go.zeistapp.nl', 'user-agent': IPHONE };

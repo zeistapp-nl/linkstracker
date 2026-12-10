@@ -1,6 +1,6 @@
 import type { Pool } from './db.js';
 import { registreerFout } from './db.js';
-import { DagSleutels, amsterdamDag, ipHash } from './privacy.js';
+import { DagSleutels, amsterdamDag, ipHash, toestelHash } from './privacy.js';
 import { beoordeelUa } from './bots.js';
 
 export interface RuweKlik {
@@ -9,6 +9,8 @@ export interface RuweKlik {
   ts: Date;
   ip: string;
   ua: string | undefined;
+  /** Accept-Language van het verzoek; helpt twee toestellen achter hetzelfde adres uit elkaar te houden */
+  taal?: string;
   bron: string;
   /** mens/bot wordt in de worker bepaald; overige classificaties worden vooraf gezet */
   classificatie: 'normaal' | 'inactief' | 'domein_mismatch' | 'neutrale_host';
@@ -21,7 +23,23 @@ export interface Tellers {
   mislukte_flushes: number;
   onbekend_id: number;
   head: number;
+  /** Kliks die als uitbarsting van automatisch verkeer zijn aangemerkt (ook alsnog aangemerkte eerdere kliks) */
+  uitbarsting: number;
 }
+
+/** Klasse waaraan een klik uit een uitbarsting in de cijfers te herkennen is. */
+export const UITBARSTING = 'bot:uitbarsting';
+
+export interface UitbarstingOpties {
+  /** Zoveel verschillende links binnen het venster vanaf één toestel = automatisch verkeer. 0 = regel uit. */
+  links: number;
+  vensterMs: number;
+  /** Zo lang telt het toestel daarna nog als automatisch verkeer */
+  blokMs: number;
+}
+
+/** Eén recente klik van een toestel. idx = plek in de batch die nu wordt weggeschreven, -1 = staat al in de database. */
+interface Spoor { t: number; link: string; ts: string; hash: string; idx: number; bot: boolean }
 
 /**
  * Begrensde wachtrij voor klikregistratie.
@@ -31,6 +49,14 @@ export interface Tellers {
  * - Bij een volle wachtrij wordt de nieuwste gebeurtenis verworpen en geteld (nooit ongemerkt).
  * - Tellers worden per dag in metriek_dag weggeschreven: ontvangen = opgeslagen + verworpen + in wachtrij.
  * - Bij afsluiten (SIGTERM) wordt de wachtrij leeggeschreven binnen een tijdslimiet.
+ *
+ * Dubbele klik: zelfde link vanaf hetzelfde toestel (IP-adres + volledige user-agent + taal, alleen als hash in het geheugen)
+ * binnen het venster. Twee toestellen op hetzelfde wifi met een andere user-agent of taal tellen dus allebei.
+ * Beperking: twee toestellen van exact hetzelfde type, met dezelfde versie en taal, achter hetzelfde adres, die binnen het
+ * venster op dezelfde link tikken, zijn niet te onderscheiden; de tweede telt dan als dubbel.
+ *
+ * Uitbarsting: een toestel dat binnen korte tijd op veel verschillende links klikt (een crawler die pagina's afloopt en zich
+ * als gewone browser voordoet) is automatisch verkeer. Ook de kliks die het in dat venster al deed worden alsnog bot.
  */
 export class KlikWachtrij {
   private rij: RuweKlik[] = [];
@@ -38,17 +64,21 @@ export class KlikWachtrij {
   private bezig = false;
   private wachtTot = 0;
   private backoffMs = 1000;
-  private recent = new Map<string, number>(); // dubbelcontrole: link|hash -> tijdstip
+  private recent = new Map<string, number>(); // dubbelcontrole: link|toestel -> tijdstip
+  private venster = new Map<string, Spoor[]>(); // uitbarsting: toestel -> recente kliks
+  private geblokkeerd = new Map<string, number>(); // uitbarsting: toestel -> telt als automatisch verkeer tot dit tijdstip
   private gemeldeTellers: Tellers;
-  tellers: Tellers = { ontvangen: 0, opgeslagen: 0, verworpen: 0, mislukte_flushes: 0, onbekend_id: 0, head: 0 };
+  tellers: Tellers = { ontvangen: 0, opgeslagen: 0, verworpen: 0, mislukte_flushes: 0, onbekend_id: 0, head: 0, uitbarsting: 0 };
   laatsteFlushOk: Date | null = null;
   laatsteFout: string | null = null;
+  /** Klok voor het opruimen van de stand in het geheugen; in tests te vervangen */
+  klok: () => number = Date.now;
   maxDiepte = 0;
 
   constructor(
     private pool: Pool,
     private sleutels: DagSleutels,
-    private opties: { max: number; batch: number; intervalMs: number; dubbelVensterMs: number },
+    private opties: { max: number; batch: number; intervalMs: number; dubbelVensterMs: number; uitbarsting?: UitbarstingOpties },
   ) {
     this.gemeldeTellers = { ...this.tellers };
   }
@@ -96,9 +126,13 @@ export class KlikWachtrij {
     this.bezig = true;
     const batch = this.rij.slice(0, this.opties.batch);
     try {
-      const { rijen, nieuwRecent } = await this.verrijk(batch);
-      await this.schrijf(rijen);
+      const { rijen, nieuwRecent, nieuwVenster, nieuwBlok, alsnogBot, uitbarsting } = await this.verrijk(batch);
+      await this.schrijf(rijen, alsnogBot);
+      // Pas na een geslaagde schrijfactie overnemen: bij een mislukte flush wordt dezelfde batch opnieuw beoordeeld
       for (const [k, t] of nieuwRecent) this.recent.set(k, t);
+      for (const [k, spoor] of nieuwVenster) this.venster.set(k, spoor.map((x) => ({ ...x, idx: -1 })));
+      for (const [k, t] of nieuwBlok) this.geblokkeerd.set(k, t);
+      this.tellers.uitbarsting += uitbarsting;
       this.rij.splice(0, batch.length);
       this.tellers.opgeslagen += batch.length;
       this.laatsteFlushOk = new Date();
@@ -120,23 +154,69 @@ export class KlikWachtrij {
   private async verrijk(batch: RuweKlik[]) {
     const uit: unknown[][] = [];
     const nieuwRecent = new Map<string, number>();
-    const nu = Date.now();
+    const nieuwVenster = new Map<string, Spoor[]>();
+    const nieuwBlok = new Map<string, number>();
+    const alsnogBot: Spoor[] = [];
+    let uitbarsting = 0;
+    const u = this.opties.uitbarsting && this.opties.uitbarsting.links > 0 ? this.opties.uitbarsting : null;
+    const nu = this.klok();
     for (const [k, t] of this.recent) if (nu - t > this.opties.dubbelVensterMs * 2) this.recent.delete(k);
+    if (u) {
+      for (const [k, spoor] of this.venster) if (!spoor.length || nu - spoor[spoor.length - 1].t > u.vensterMs * 2) this.venster.delete(k);
+      for (const [k, tot] of this.geblokkeerd) if (nu > tot + u.vensterMs) this.geblokkeerd.delete(k);
+    }
     for (const k of batch) {
       const ua = beoordeelUa(k.ua);
       const dag = amsterdamDag(k.ts);
-      const hash = ipHash(await this.sleutels.sleutel(dag), k.ip, ua.klasse);
-      const sleutel = `${k.linkId}|${hash}`;
+      const dagSleutel = await this.sleutels.sleutel(dag);
+      const hash = ipHash(dagSleutel, k.ip, ua.klasse);
+      const toestel = toestelHash(dagSleutel, k.ip, k.ua, k.taal);
+      const t = k.ts.getTime();
+      const ts = k.ts.toISOString();
+      let isBot = ua.isBot;
+      let klasse = ua.klasse;
+      if (u && !isBot) {
+        // Kopie per toestel: de gedeelde stand verandert pas na een geslaagde schrijfactie
+        const spoor = (nieuwVenster.get(toestel) ?? (this.venster.get(toestel) ?? []).map((x) => ({ ...x })))
+          .filter((x) => Math.abs(t - x.t) < u.vensterMs);
+        const deze: Spoor = { t, link: k.linkId, ts, hash, idx: uit.length, bot: false };
+        spoor.push(deze);
+        nieuwVenster.set(toestel, spoor);
+        const blokTot = nieuwBlok.get(toestel) ?? this.geblokkeerd.get(toestel);
+        const veelLinks = new Set(spoor.map((x) => x.link)).size >= u.links;
+        if (veelLinks || (blokTot !== undefined && t < blokTot)) {
+          isBot = true;
+          klasse = UITBARSTING;
+          deze.bot = true;
+          uitbarsting++;
+          nieuwBlok.set(toestel, t + u.blokMs);
+          // De kliks die dit toestel in het venster al deed, tellen alsnog als automatisch verkeer
+          if (veelLinks) {
+            for (const x of spoor) {
+              if (x.bot) continue;
+              x.bot = true;
+              uitbarsting++;
+              if (x.idx >= 0) {
+                uit[x.idx][4] = UITBARSTING;
+                uit[x.idx][5] = true;
+                uit[x.idx][6] = false;
+                uit[x.idx][8] = 'bot';
+              } else alsnogBot.push(x);
+            }
+          }
+        }
+      }
+      const sleutel = `${k.linkId}|${toestel}`;
       const vorige = nieuwRecent.get(sleutel) ?? this.recent.get(sleutel);
-      const isDubbel = !ua.isBot && vorige !== undefined && k.ts.getTime() - vorige < this.opties.dubbelVensterMs;
-      if (!ua.isBot && !isDubbel) nieuwRecent.set(sleutel, k.ts.getTime());
-      const classificatie = ua.isBot ? 'bot' : k.classificatie === 'normaal' ? 'mens' : k.classificatie;
-      uit.push([k.linkId, k.appId, k.ts.toISOString(), hash, ua.klasse, ua.isBot, isDubbel, k.bron, classificatie]);
+      const isDubbel = !isBot && vorige !== undefined && t - vorige < this.opties.dubbelVensterMs;
+      if (!isBot && !isDubbel) nieuwRecent.set(sleutel, t);
+      const classificatie = isBot ? 'bot' : k.classificatie === 'normaal' ? 'mens' : k.classificatie;
+      uit.push([k.linkId, k.appId, ts, hash, klasse, isBot, isDubbel, k.bron, classificatie]);
     }
-    return { rijen: uit, nieuwRecent };
+    return { rijen: uit, nieuwRecent, nieuwVenster, nieuwBlok, alsnogBot, uitbarsting };
   }
 
-  private async schrijf(rijen: unknown[][]): Promise<void> {
+  private async schrijf(rijen: unknown[][], alsnogBot: Spoor[] = []): Promise<void> {
     if (!rijen.length) return;
     const kol = 9;
     const waarden: unknown[] = [];
@@ -151,9 +231,18 @@ export class KlikWachtrij {
         `INSERT INTO clicks (link_id, app_id, ts, ip_hash, ua_klasse, is_bot, is_dubbel, bron, classificatie) VALUES ${plekken.join(',')}`,
         waarden,
       );
+      if (alsnogBot.length) {
+        // Eerder weggeschreven kliks van hetzelfde toestel uit het venster van de uitbarsting
+        await client.query(
+          `UPDATE clicks c SET is_bot = true, is_dubbel = false, ua_klasse = $4, classificatie = 'bot'
+             FROM unnest($1::text[], $2::timestamptz[], $3::text[]) AS x(link_id, ts, ip_hash)
+            WHERE c.link_id = x.link_id AND c.ts = x.ts AND c.ip_hash = x.ip_hash AND NOT c.is_bot`,
+          [alsnogBot.map((x) => x.link), alsnogBot.map((x) => x.ts), alsnogBot.map((x) => x.hash), UITBARSTING],
+        );
+      }
       await client.query('COMMIT');
     } catch (e) {
-      await client.query('ROLLBACK').catch(() => {});
+      await client.query('ROLLBACK').catch(() => undefined);
       throw e;
     } finally {
       client.release();

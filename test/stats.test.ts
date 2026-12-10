@@ -39,10 +39,10 @@ test('botherkenning', () => {
   assert.deepEqual(beoordeelUa(ANDROID), { isBot: false, klasse: 'android_webview' });
 });
 
-test('gewone klik, dubbele klik binnen 30 s, bot, nieuwsbrief en social', async () => {
+test('gewone klik, dubbele klik binnen 10 s, bot, nieuwsbrief en social', async () => {
   klik(a, '2026-10-20T10:00:00Z');
-  klik(a, '2026-10-20T10:00:20Z');                              // dubbel (20 s)
-  klik(a, '2026-10-20T10:00:45Z');                              // > 30 s na eerste geldige: weer geldig
+  klik(a, '2026-10-20T10:00:06Z');                              // dubbel (6 s)
+  klik(a, '2026-10-20T10:00:15Z');                              // > 10 s na eerste geldige: weer geldig
   klik(a, '2026-10-20T10:00:05Z', '203.0.113.2');               // andere bezoeker
   klik(a, '2026-10-20T10:01:00Z', '198.51.100.9', 'WhatsApp/2.23'); // bot
   klik(b, '2026-10-20T11:00:00Z', '203.0.113.3', ANDROID, 'nieuwsbrief');

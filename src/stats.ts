@@ -5,7 +5,7 @@ export const GROEPEN = {
   dag: { sel: `to_char((c.ts AT TIME ZONE 'Europe/Amsterdam')::date, 'YYYY-MM-DD') AS dag`, grp: `1` },
   rubriek: { sel: `COALESCE(l.rubriek, '(onbekend)') AS rubriek`, grp: `COALESCE(l.rubriek, '(onbekend)')` },
   pagina: { sel: `l.cms_item_id, max(l.pagina_titel) AS pagina_titel`, grp: `l.cms_item_id` },
-  link: { sel: `l.id AS link_id, max(l.label) AS label, max(l.doel_url) AS bestemming, max(l.cms_item_id) AS cms_item_id, max(l.pagina_titel) AS pagina_titel, max(l.rubriek) AS rubriek, max(l.soort) AS soort`, grp: `l.id` },
+  link: { sel: `l.id AS link_id, max(l.label) AS label, max(l.doel_url) AS bestemming, max(l.cms_item_id) AS cms_item_id, max(l.pagina_titel) AS pagina_titel, max(l.rubriek) AS rubriek, max(l.soort) AS soort, max(l.volgnr)::int AS volgnr, max(l.campagne) AS campagne, bool_or(l.op_pagina) AS op_pagina`, grp: `l.id` },
   // web = doorklik naar een website, bellen en mailen = klik op een bel- of maillink
   soort: { sel: `l.soort AS soort`, grp: `l.soort` },
   bron: { sel: `c.bron`, grp: `c.bron` },

@@ -95,6 +95,7 @@ export function registreerRedirect(app: FastifyInstance, cache: Cache, wachtrij:
           ts: new Date(),
           ip: req.ip,
           ua: req.headers['user-agent'],
+          taal: req.headers['accept-language'],
           bron: normaliseerBron((req.query as { b?: string }).b),
           classificatie,
         });
@@ -151,6 +152,7 @@ export function registreerRedirect(app: FastifyInstance, cache: Cache, wachtrij:
         ts: new Date(),
         ip: req.ip,
         ua: req.headers['user-agent'],
+        taal: req.headers['accept-language'],
         bron: normaliseerBron((req.query as { b?: string }).b),
         classificatie: classificeer(cache, hostZonderPoort(req), link),
       });

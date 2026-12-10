@@ -19,7 +19,13 @@ export const config = {
   // Eerste beheersleutel; daarna sleutels beheren via /api/clients
   adminApiKey: process.env.ADMIN_API_KEY ?? '',
   retentieDagen: num('RETENTIE_DAGEN', 395),
-  dubbelVensterMs: num('DUBBEL_VENSTER_SEC', 30) * 1000,
+  // Tweede klik op dezelfde link vanaf hetzelfde toestel binnen dit venster telt als dubbel (snelle dubbele tik, technische herhaling)
+  dubbelVensterMs: num('DUBBEL_VENSTER_SEC', 10) * 1000,
+  // Uitbarsting: één toestel dat binnen het venster op zoveel verschillende links klikt is automatisch verkeer (0 = regel uit).
+  // Daarna telt dat toestel nog UITBARSTING_BLOK_SEC als automatisch verkeer.
+  uitbarstingLinks: num('UITBARSTING_LINKS', 8),
+  uitbarstingVensterMs: num('UITBARSTING_VENSTER_SEC', 60) * 1000,
+  uitbarstingBlokMs: num('UITBARSTING_BLOK_SEC', 600) * 1000,
   wachtrijMax: num('WACHTRIJ_MAX', 20000),
   batchGrootte: num('BATCH_GROOTTE', 500),
   flushIntervalMs: num('FLUSH_INTERVAL_MS', 1000),

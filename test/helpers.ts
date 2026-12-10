@@ -2,7 +2,7 @@ import pg from 'pg';
 import { maakPool, migreer, type Pool } from '../src/db.js';
 import { bouwServer, type Onderdelen } from '../src/server.js';
 
-const BASIS = process.env.TEST_DATABASE_BASIS ?? 'postgres://postgres@localhost:5433';
+export const BASIS = process.env.TEST_DATABASE_BASIS ?? 'postgres://postgres@localhost:5433';
 let teller = 0;
 
 export const ADMIN = 'test-admin-sleutel';

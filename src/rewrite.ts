@@ -3,7 +3,7 @@ import type { Pool } from './db.js';
 import type { Cache, AppInfo } from './cache.js';
 import { config, normaliseerBron } from './config.js';
 import { vindLinks, vervangHrefs, alleenHrefsGewijzigd } from './html.js';
-import { beoordeelUrl, contactLink, sleutelUrl, metUtm, slugCampagne, hostVan, type ContactSoort } from './url.js';
+import { beoordeelUrl, contactLink, sleutelUrl, metUtm, slugCampagne, hostVan, campagneVan, type ContactSoort } from './url.js';
 
 const ALFABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
 export function nieuwId(): string {
@@ -85,15 +85,15 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
     }
   };
 
-  /** url ontbreekt bij een bel- of maillink: daar blijft de href staan en wordt de klik gemeld. */
-  type Kandidaat = { idx: number; soort: 'web' | ContactSoort; url?: URL; sleutel: string; volgnr: number; label: string; ruw: string };
-  const kandidaten: Kandidaat[] = [];
-  const telling = new Map<string, number>();
-  const volgende = (sleutel: string) => {
-    const volgnr = (telling.get(sleutel) ?? 0) + 1;
-    telling.set(sleutel, volgnr);
-    return volgnr;
-  };
+  /**
+   * Een link die een (nieuw of bestaand) meet-ID krijgt. url ontbreekt bij een bel- of maillink: daar blijft de href
+   * staan en wordt de klik gemeld. kopieVan: de link stond al als meetlink in de pagina, maar met het ID van een andere plek.
+   */
+  type Voorlopig = { idx: number; soort: 'web' | ContactSoort; url?: URL; sleutel: string; campagne: string; label: string; ruw: string; kopieVan?: string };
+  type Kandidaat = Voorlopig & { volgnr: number };
+  const voorlopig: Voorlopig[] = [];
+  /** Links die al via de linktracker lopen (/r/<id>); of het ID bij deze plek hoort blijkt pas in de database. */
+  const getrackt: { idx: number; id: string; label: string; ruw: string }[] = [];
 
   gevonden.forEach((l, idx) => {
     const ruw = l.href;
@@ -104,7 +104,7 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
         waarschuwingen.push(`Link "${l.label || ruw.slice(0, 60)}" niet gemeten: heeft al een ander ping-attribuut`);
         return;
       }
-      kandidaten.push({ idx, soort: contact.soort, sleutel: contact.sleutel, volgnr: volgende(contact.sleutel), label: l.label, ruw });
+      voorlopig.push({ idx, soort: contact.soort, sleutel: contact.sleutel, campagne: '', label: l.label, ruw });
       return;
     }
     const oordeel = beoordeelUrl(ruw);
@@ -118,8 +118,8 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
     const eigen = eigenDomeinen.get(host);
     if (eigen || cache.isEigenHost(host)) {
       const m = oordeel.url.pathname.match(/^\/r\/([A-Za-z0-9]{8})$/);
-      if (eigen && !cache.publiekDomein && eigen.id !== app.id) waarschuwingen.push(`Trackinglink van andere app (${eigen.slug}) gevonden: ${ruw}`);
       resultaat[idx] = { id: m?.[1] ?? null, status: 'al_getrackt', label: l.label, oorspronkelijke_url: ruw };
+      if (m) getrackt.push({ idx, id: m[1], label: l.label, ruw });
       return;
     }
     const kaal = hostVan(oordeel.url);
@@ -127,8 +127,7 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
       resultaat[idx] = { id: null, status: 'overgeslagen', label: l.label, oorspronkelijke_url: ruw, reden: 'uitgezonderde_host' };
       return;
     }
-    const sleutel = sleutelUrl(oordeel.url);
-    kandidaten.push({ idx, soort: 'web', url: oordeel.url, sleutel, volgnr: volgende(sleutel), label: l.label, ruw });
+    voorlopig.push({ idx, soort: 'web', url: oordeel.url, sleutel: sleutelUrl(oordeel.url), campagne: campagneVan(oordeel.url), label: l.label, ruw });
   });
 
   const db = await pool.connect();
@@ -142,10 +141,64 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
     // Voorkomt dat twee gelijktijdige verwerkingen van dezelfde pagina dubbele links maken
     await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${app.id}|${itemId}`]);
     const { rows: bestaandeRijen } = await db.query(
-      `SELECT id, sleutel_url, volgnr, doel_url, handmatig_vast FROM links WHERE app_id = $1 AND cms_item_id = $2`,
+      `SELECT id, sleutel_url, volgnr, campagne, doel_url, oorspronkelijke_url, handmatig_vast, soort, op_pagina FROM links WHERE app_id = $1 AND cms_item_id = $2`,
       [app.id, itemId],
     );
-    const bekend = new Map(bestaandeRijen.map((r) => [`${r.sleutel_url}|${r.volgnr}`, r]));
+    // Een plaatsing = plek op de pagina (bestemming + volgnummer) binnen één campagne
+    const bekend = new Map(bestaandeRijen.map((r) => [`${r.sleutel_url}|${r.volgnr}|${r.campagne}`, r]));
+    const eigenRij = new Map(bestaandeRijen.map((r) => [r.id as string, r]));
+
+    // Meetlinks die al in de pagina staan. Hoort het ID bij deze pagina, dan blijft de link zoals hij is.
+    // Hoort het bij een andere pagina of app (pagina of blok gekopieerd), of staat hetzelfde ID er vaker in,
+    // dan krijgt deze plek een eigen link naar dezelfde bestemming: anders tellen de kliks bij de verkeerde plaatsing.
+    const bezet = new Map<string, Set<number>>(); // bestemming -> volgnummers die op deze pagina in gebruik zijn
+    const bezetten = (sleutel: string, volgnr: number) => {
+      const s = bezet.get(sleutel) ?? new Set<number>();
+      bezet.set(sleutel, s);
+      s.add(volgnr);
+    };
+    const gezien = new Set<string>(); // meet-ID's die na deze verwerking in de pagina staan
+    const vreemd = [...new Set(getrackt.filter((g) => !eigenRij.has(g.id)).map((g) => g.id))];
+    const { rows: vreemdeRijen } = vreemd.length
+      ? await db.query(`SELECT id, app_id, cms_item_id, oorspronkelijke_url, doel_url, handmatig_vast, soort FROM links WHERE id = ANY($1::text[])`, [vreemd])
+      : { rows: [] };
+    const vreemdeRij = new Map(vreemdeRijen.map((r) => [r.id as string, r]));
+    for (const g of getrackt) {
+      const eigen = eigenRij.get(g.id);
+      if (eigen && !gezien.has(g.id)) {
+        gezien.add(g.id);
+        bezetten(eigen.sleutel_url, eigen.volgnr);
+        continue;
+      }
+      const bronRij = eigen ?? vreemdeRij.get(g.id);
+      if (!bronRij) {
+        waarschuwingen.push(`Meetlink ${g.id} is onbekend bij de linktracker; link ongewijzigd gelaten`);
+        continue;
+      }
+      if (bronRij.soort !== 'web') continue;
+      // Voorlopige paginasleutel (tmp:...): de links worden na het opslaan omgekoppeld naar deze pagina
+      if (!eigen && bronRij.app_id === app.id && /^tmp:/.test(bronRij.cms_item_id)) continue;
+      const bronUrl: string = bronRij.handmatig_vast ? bronRij.doel_url : bronRij.oorspronkelijke_url;
+      const oordeel = beoordeelUrl(bronUrl);
+      if (!oordeel.ok || cache.isEigenHost(oordeel.url.hostname)) {
+        waarschuwingen.push(`Meetlink ${g.id} hoort bij een andere plek, maar de bestemming is niet bruikbaar; link ongewijzigd gelaten`);
+        continue;
+      }
+      voorlopig.push({ idx: g.idx, soort: 'web', url: oordeel.url, sleutel: sleutelUrl(oordeel.url), campagne: campagneVan(oordeel.url), label: g.label, ruw: bronUrl, kopieVan: g.id });
+      waarschuwingen.push(eigen
+        ? `Meetlink ${g.id} staat vaker in deze pagina: de herhaling krijgt een eigen meetlink`
+        : `Meetlink ${g.id} hoort bij een andere pagina: deze plek krijgt een eigen meetlink`);
+    }
+    // Volgnummer: het laagste dat op deze pagina nog vrij is voor die bestemming. Zonder meetlinks in de pagina
+    // is dat de volgorde van voorkomen (1, 2, 3), zodat opnieuw verwerken dezelfde ID's geeft.
+    voorlopig.sort((a, b) => a.idx - b.idx);
+    const kandidaten: Kandidaat[] = voorlopig.map((v) => {
+      const s = bezet.get(v.sleutel) ?? new Set<number>();
+      let volgnr = 1;
+      while (s.has(volgnr)) volgnr++;
+      bezetten(v.sleutel, volgnr);
+      return { ...v, volgnr };
+    });
     const ondernemer = await zoekOndernemers(db, app.id, itemId, kandidaten.flatMap((k) => (k.url ? [hostVan(k.url)] : [])));
 
     for (const k of kandidaten) {
@@ -159,7 +212,7 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
           }).url
         : k.ruw.trim();
       const ondernemerId = ondernemer.perCmsItem ?? (k.url ? ondernemer.perHost.get(hostVan(k.url)) : undefined) ?? null;
-      const oud = bekend.get(`${k.sleutel}|${k.volgnr}`);
+      const oud = bekend.get(`${k.sleutel}|${k.volgnr}|${k.campagne}`);
       let id: string;
       let doelGebruikt = doel;
       if (oud) {
@@ -177,16 +230,31 @@ export async function herschrijf(pool: Pool, cache: Cache, invoer: RewriteInvoer
           [id, invoer.rubriek ?? null, invoer.pagina_titel ?? null, k.label || null, k.ruw, doelGebruikt, ondernemerId],
         );
       } else {
-        id = await voegToe(db, [app.id, itemId, invoer.rubriek ?? null, invoer.pagina_titel ?? null, k.sleutel, k.volgnr, k.ruw, doel, k.label || null, ondernemerId, k.soort]);
+        id = await voegToe(db, [app.id, itemId, invoer.rubriek ?? null, invoer.pagina_titel ?? null, k.sleutel, k.volgnr, k.ruw, doel, k.label || null, ondernemerId, k.soort, k.campagne]);
         nieuw++;
+        // Zelfde plek, andere campagne: de vorige link blijft bestaan (kliks, doorsturen) en verwijst hier naar zijn opvolger
+        const vorige = bestaandeRijen.find((r) => r.sleutel_url === k.sleutel && r.volgnr === k.volgnr && r.campagne !== k.campagne && r.op_pagina);
+        if (vorige) {
+          await db.query(`INSERT INTO link_wijzigingen (link_id, veld, oud, nieuw, door) VALUES ($1,'campagne',$2,$3,$4)`,
+            [vorige.id, vorige.campagne, `${k.campagne} (nieuwe link ${id})`, `rewrite:${client}`]);
+        }
       }
+      gezien.add(id);
       cacheUpdates.push({ id, doel: doelGebruikt });
       const adres = `https://${cache.linkDomein(app)}/${k.soort === 'web' ? 'r' : 'm'}/${id}${bron === 'app' ? '' : `?b=${bron}`}`;
       const g = gevonden[k.idx];
       if (k.soort === 'web') vervangingen.push({ start: g.start, eind: g.eind, nieuweHref: adres, quote: g.quote });
       else metingen.push({ link: g, url: adres });
       resultaat[k.idx] = { id: modus === 'aan' || oud ? id : null, status: oud ? 'bestaand' : 'nieuw', label: k.label, oorspronkelijke_url: k.ruw, doel_url: doelGebruikt, soort: k.soort };
+      if (k.kopieVan) resultaat[k.idx].reden = `kopie_van_${k.kopieVan}`;
     }
+    // Bijhouden welke links nog in de pagina staan. Een link die is weggehaald of vervangen blijft doorsturen,
+    // maar is zo te herkennen. Zonder contact_meten zijn bel- en maillinks niet bekeken en blijven ze ongemoeid.
+    await db.query(
+      `UPDATE links SET op_pagina = (id = ANY($3::text[]))
+        WHERE app_id = $1 AND cms_item_id = $2 AND (soort = 'web' OR $4::boolean) AND op_pagina <> (id = ANY($3::text[]))`,
+      [app.id, itemId, [...gezien], invoer.contact_meten === true],
+    );
 
     const gewijzigd = vervangingen.length + metingen.length;
     const nieuweHtml = vervangHrefs(invoer.html, vervangingen, metingen);
@@ -225,8 +293,8 @@ async function voegToe(db: import('pg').PoolClient, waarden: unknown[]): Promise
     try {
       await db.query('SAVEPOINT nieuw_id');
       await db.query(
-        `INSERT INTO links (id, app_id, cms_item_id, rubriek, pagina_titel, sleutel_url, volgnr, oorspronkelijke_url, doel_url, label, ondernemer_id, soort)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        `INSERT INTO links (id, app_id, cms_item_id, rubriek, pagina_titel, sleutel_url, volgnr, oorspronkelijke_url, doel_url, label, ondernemer_id, soort, campagne)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
         [id, ...waarden],
       );
       await db.query('RELEASE SAVEPOINT nieuw_id');

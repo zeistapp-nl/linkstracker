@@ -30,6 +30,7 @@ export async function bouwServer(pool: Pool, opties: { logger?: boolean } = {}):
     batch: config.batchGrootte,
     intervalMs: config.flushIntervalMs,
     dubbelVensterMs: config.dubbelVensterMs,
+    uitbarsting: { links: config.uitbarstingLinks, vensterMs: config.uitbarstingVensterMs, blokMs: config.uitbarstingBlokMs },
   });
 
   await app.register(rateLimit, {
