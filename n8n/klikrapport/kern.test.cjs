@@ -119,3 +119,32 @@ test('weken: maandag tot en met zondag, ook rond de jaarwisseling', () => {
   assert.equal(K.vorigeWeek('2027-01-04'), '2026-W53');
   assert.equal(K.weekVan('2024-12-30'), '2025-W01');
 });
+
+test('testpagina telt niet mee in de cijfers, wel in de meetcontrole', () => {
+  const reg = K.bouwRegister({ prefix: 'Z', paginas: PAGINAS, links: LINKS });
+  const index = K.maakIndex(reg.koppelingen, reg.paginaOndernemers, reg.perLink);
+  const stats = [stat('JANSWEB1', 'Winkelen', '100', 5), { ...stat('BANNER01', 'Nieuwtjes', '200', 3), pagina_titel: '[TEST] Proefbericht' }];
+  const t = K.weekTelling({ week: '2026-W49', stats, index, ondernemers: reg.ondernemers });
+  assert.deepEqual([t.controle.geldig, t.controle.toegewezen, t.controle.test, t.controle.klopt], [8, 5, 3, true]);
+  assert.equal(t.rijen[0].nieuwtjes, 0);
+  const t2 = K.weekTelling({ week: '2026-W49', stats, index, ondernemers: reg.ondernemers, test_meetellen: true });
+  assert.deepEqual([t2.rijen[0].nieuwtjes, t2.rijen[0].vermelding, t2.controle.test], [3, 5, 0]);
+  assert.equal(K.datumVan('01-12-2026 07:00'), '2026-12-01');
+  assert.equal(K.datumVan('2026-12-01T07:00:00+01:00'), '2026-12-01');
+});
+
+test('rapport: register in het werkblad blijft leidend, herhalen geeft geen nieuwe ID\'s', () => {
+  const links = LINKS.map((l) => ({ id: l.id, oorspronkelijke_url: l.url, doel_url: l.url, rubriek: l.id.startsWith('JANS') || l.id.startsWith('PIET') ? 'Winkelen' : 'Nieuwtjes', cms_item_id: l.id.startsWith('JANS') || l.id.startsWith('PIET') ? '100' : '200', pagina_titel: 'x', soort: l.url.startsWith('tel:') ? 'bellen' : l.url.startsWith('mailto:') ? 'mailen' : 'web', actief: true, aangemaakt: '2026-11-30T10:00:00Z' }));
+  const stats = [stat('BANNER01', 'Nieuwtjes', '200', 3), stat('JANSWEB1', 'Winkelen', '100', 5)];
+  const r1 = K.maakRapport({ app: 'zeist', prefix: 'Z', week: '2026-W49', paginas: PAGINAS, links, stats, vandaag: '2026-12-07' });
+  assert.equal(r1.register.nieuw, 2);
+  assert.equal(r1.register.zonder_structuur, 0);
+  assert.deepEqual(r1.plaatsingen.filter((p) => p.plek.startsWith('Banner')).map((p) => [p.link_id, p.plek, p.ondernemer_id, p.campagne, p.kanaal]), [['BANNER01', 'Banner 1 van 2', 'Z-0001', 'kerst', 'website'], ['BANNER02', 'Banner 2 van 2', 'Z-0001', 'kerst', 'website']]);
+  // Martijn hernoemt de ondernemer en zet de slager op 'niet meetellen': dat blijft zo bij de volgende berekening.
+  const aangepast = r1.ondernemers.map((o) => (o.id === 'Z-0001' ? { ...o, naam: 'Bakkerij Jansen Zeist' } : { ...o, meetellen: 'nee' }));
+  const r2 = K.maakRapport({ app: 'zeist', prefix: 'Z', week: '2026-W49', paginas: PAGINAS, links, stats, bestaand: { ondernemers: aangepast, koppelingen: [...r1.koppelingen, { sleutel: 'host:denieuwsbode.nl', id: 'Z-0001', handmatig: 'ja' }] } });
+  assert.equal(r2.register.nieuw, 0);
+  assert.equal(r2.koppelingen.length, r1.koppelingen.length + 1);
+  assert.deepEqual(r2.telling.rijen.map((x) => [x.id, x.naam, x.nieuwtjes, x.vermelding]), [['Z-0001', 'Bakkerij Jansen Zeist', 3, 5]]);
+  assert.equal(r2.ondernemers.find((o) => o.id === 'Z-0002').meetellen, 'nee');
+});

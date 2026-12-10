@@ -121,7 +121,8 @@ const KERN = (() => {
     const links = [];
     const blokken = [];
     const paginaContact = [];
-    const sterk = []; // { naam, bij }: naam in hoofdletters, gevolgd door de links vanaf index 'bij'
+    // sterk: { naam, bij } = naam in hoofdletters, gevolgd door de links vanaf index 'bij'
+    const sterk = [];
     let paginaType = '';
     let diepte = 0;
     let blok = null;
@@ -131,7 +132,7 @@ const KERN = (() => {
     let sectie = '';
     let m;
     while ((m = re.exec(t))) {
-      if (m[0].charCodeAt(1) === 33) continue; // commentaar
+      if (m[0].charCodeAt(1) === 33) continue;
       if (m[4] !== undefined) {
         const s = plat(m[4]);
         if (!s) continue;
@@ -250,7 +251,7 @@ const KERN = (() => {
       return w.replace(/^([^a-zà-ÿ0-9]*)([a-zà-ÿ])/, (m, a, b) => a + b.toUpperCase());
     }).join(' ');
   }
-  const woorden = (s) => plat(s).normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !KLEIN.test(w) && !PLAATS.test(w));
+  const woorden = (s) => plat(s).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !KLEIN.test(w) && !PLAATS.test(w));
   /** Lijken twee namen op hetzelfde bedrijf: gelijk, de een bevat de ander, of een gedeeld kenmerkend woord. */
   function namenLijken(a, b) {
     const x = normNaam(a), y = normNaam(b);
@@ -607,7 +608,7 @@ const KERN = (() => {
       naamVan.set(String(o.id), plat(o.naam));
       if (/^(nee|n|no|0|false)$/i.test(plat(o.meetellen))) telNiet.add(String(o.id));
     }
-    const tot = { totaal: 0, bots: 0, dubbel: 0, niet_doorgestuurd: 0, geldig: 0, toegewezen: 0, niet_toegewezen: 0, niet_meegeteld: 0, nieuwtjes: 0, vermelding: 0, overig: 0 };
+    const tot = { totaal: 0, bots: 0, dubbel: 0, niet_doorgestuurd: 0, geldig: 0, toegewezen: 0, niet_toegewezen: 0, niet_meegeteld: 0, test: 0, nieuwtjes: 0, vermelding: 0, overig: 0 };
     const rij = new Map();
     const plaatsingen = [];
     const los = new Map();
@@ -615,7 +616,7 @@ const KERN = (() => {
       const geldig = getal(s.geldig);
       tot.totaal += getal(s.totaal); tot.bots += getal(s.bots); tot.dubbel += getal(s.dubbel); tot.niet_doorgestuurd += getal(s.niet_doorgestuurd); tot.geldig += geldig;
       if (geldig <= 0) continue;
-      const url = String(s.bestemming || s.doel_url || s.oorspronkelijke_url || '');
+      const url = String(s.doel_url || s.bestemming || s.oorspronkelijke_url || '');
       const o = ontleedHref(url);
       const kanaal = s.soort === 'bellen' ? 'bellen' : s.soort === 'mailen' ? 'mailen' : kanaalVan(o);
       const r = wijsToe({ id: s.link_id, url, rubriek: s.rubriek, cms_item_id: s.cms_item_id }, inv.index, inv.overig);
@@ -623,13 +624,16 @@ const KERN = (() => {
       const c = campagneVan(url);
       let plek = pg && pg.plek ? pg.plek.get(s.link_id) || '' : '';
       if (!plek) plek = c.medium.toLowerCase() === 'banner' ? 'Banner' : 'Link';
-      const telt = !!r.id && !telNiet.has(r.id);
+      // Kliks op testpagina's blijven buiten de cijfers, maar wel zichtbaar in de meetcontrole.
+      const isTest = !inv.test_meetellen && (plat(s.rubriek) === 'Test' || /^\[(test|hulp|voorbeeld)\]/i.test(plat(s.pagina_titel)));
+      const telt = !isTest && !!r.id && !telNiet.has(r.id);
       plaatsingen.push({
-        week, ondernemer_id: r.id || '', naam: r.id ? naamVan.get(r.id) || r.id : '', bron: r.bron, meegeteld: telt ? 'ja' : 'nee',
+        week, ondernemer_id: r.id || '', naam: r.id ? naamVan.get(r.id) || r.id : '', bron: isTest ? 'test' : r.bron, meegeteld: telt ? 'ja' : 'nee',
         cms_item_id: String(s.cms_item_id || ''), pagina: plat(s.pagina_titel), rubriek: plat(s.rubriek), gepubliceerd: pg && pg.gepubliceerd ? pg.gepubliceerd : '',
         plek, kanaal, bestemming: url.replace(/[?&]utm_[^#]*$/i, ''), campagne: [c.campagne, c.inhoud].filter(Boolean).join(' / '), kliks: geldig,
-        link_id: s.link_id, toelichting: r.id ? (telt ? r.wijze : 'ondernemer telt niet mee') : r.reden,
+        link_id: s.link_id, toelichting: isTest ? 'testpagina' : (r.id ? (telt ? r.wijze : 'ondernemer telt niet mee') : r.reden),
       });
+      if (isTest) { tot.test += geldig; continue; }
       tot[r.bron] += geldig;
       if (!r.id) {
         tot.niet_toegewezen += geldig;
@@ -654,14 +658,16 @@ const KERN = (() => {
       x.geldig += getal(d.geldig); x.uniek += getal(d.geschat_uniek); x.bots += getal(d.bots); perDag.set(dag, x);
     }
     const dagen = [...perDag.values()].sort((a, b) => (a.dag < b.dag ? -1 : 1));
-    const verdacht = dagen.filter((d) => d.geldig >= 30 && d.geldig >= 3.5 * Math.max(1, d.uniek));
+    const vMin = getal(inv.verdacht_min) || 30;
+    const vFactor = getal(inv.verdacht_factor) || 3.5;
+    const verdacht = dagen.filter((d) => d.geldig >= vMin && d.geldig >= vFactor * Math.max(1, d.uniek));
     const rijen = [...rij.values()].sort((a, b) => b.totaal - a.totaal || (a.naam < b.naam ? -1 : 1));
     const somRijen = rijen.reduce((n, x) => n + x.totaal, 0);
     return {
       week, rijen, plaatsingen,
       controle: {
         ...tot, ondernemers: rijen.length, dagen, verdacht,
-        klopt: somRijen === tot.toegewezen && tot.toegewezen + tot.niet_toegewezen + tot.niet_meegeteld === tot.geldig
+        klopt: somRijen === tot.toegewezen && tot.toegewezen + tot.niet_toegewezen + tot.niet_meegeteld + tot.test === tot.geldig
           && rijen.every((x) => x.nieuwtjes + x.vermelding + x.overig === x.totaal && KANALEN.reduce((n, k) => n + x[k], 0) === x.totaal),
         los: [...los.values()].sort((a, b) => b.kliks - a.kliks),
       },
@@ -689,10 +695,114 @@ const KERN = (() => {
     return weekVan(new Date(d.getTime() - 7 * 864e5).toISOString());
   }
 
+  // ---------- Rapport: register bijwerken en een week tellen ----------
+  const vandaag = () => new Date().toISOString().slice(0, 10);
+  /** Datum uit het CMS (2026-12-01 07:00 of 01-12-2026) als JJJJ-MM-DD. */
+  function datumVan(x) {
+    const t = plat(x);
+    let m = t.match(/(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return m[1] + '-' + m[2] + '-' + m[3];
+    m = t.match(/(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})/);
+    return m ? m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0') : '';
+  }
+  /**
+   * Eén berekening voor één app en één week. Invoer:
+   * - app, prefix, week
+   * - paginas: rijen uit linktracking_structuur ({ cms_item_id, rubriek, titel, structuur, gepubliceerd })
+   * - links: alle meetlinks van de app uit de linktracker (/api/links)
+   * - stats, dagen: weekcijfers uit de linktracker
+   * - bestaand: { ondernemers, koppelingen } zoals ze nu in het werkblad staan (handmatige keuzes blijven staan)
+   * Uitvoer: het bijgewerkte register, alle plaatsingen en de weektelling.
+   */
+  function maakRapport(inv) {
+    const overig = inv.overig;
+    const links = (inv.links || []).filter((l) => l && l.id);
+    const urlVan = (l) => String(l.oorspronkelijke_url || l.doel_url || l.url || '');
+    const best = inv.bestaand || {};
+    const oudeOnd = (best.ondernemers || []).filter((o) => o && plat(o.id)).map((o) => ({ ...o, id: plat(o.id) }));
+    const oudeKop = (best.koppelingen || []).filter((k) => k && plat(k.sleutel) && plat(k.id)).map((k) => ({ sleutel: plat(k.sleutel), id: plat(k.id), handmatig: plat(k.handmatig) }));
+    const reg = bouwRegister({ prefix: inv.prefix, paginas: inv.paginas, links: links.map((l) => ({ id: l.id, url: urlVan(l) })), bestaand: { ondernemers: oudeOnd, koppelingen: oudeKop }, overig });
+
+    // Register: wat in het werkblad staat blijft leidend voor naam en keuzes; de kenmerken worden ververst.
+    const doorverwijzing = new Map();
+    for (const o of oudeOnd) if (plat(o.samenvoegen) && plat(o.samenvoegen) !== o.id) doorverwijzing.set(o.id, plat(o.samenvoegen));
+    const eindId = (id) => { let n = 0; while (doorverwijzing.has(id) && n++ < 10) id = doorverwijzing.get(id); return id; };
+    const nieuwVan = new Map(reg.ondernemers.map((o) => [o.id, o]));
+    const ondernemers = [];
+    const gezien = new Set();
+    for (const o of oudeOnd) {
+      const n = nieuwVan.get(o.id);
+      gezien.add(o.id);
+      ondernemers.push({
+        id: o.id, naam: plat(o.naam) || (n ? n.naam : o.id), soort: n ? n.soort : plat(o.soort),
+        websites: n ? n.websites.join(', ') : plat(o.websites), telefoon: n ? n.telefoons.join(', ') : plat(o.telefoon), email: n ? n.mails.join(', ') : plat(o.email),
+        vermeld_op: n ? n.vermeldOp.slice(0, 6).join(' | ') : plat(o.vermeld_op), paginas: n ? n.paginas : getal(o.paginas),
+        controle: n ? n.controle : plat(o.controle), gecontroleerd: plat(o.gecontroleerd), samenvoegen: plat(o.samenvoegen), meetellen: plat(o.meetellen) || 'ja', sinds: plat(o.sinds),
+      });
+    }
+    const nieuwe = [];
+    for (const n of reg.ondernemers) {
+      if (gezien.has(n.id)) continue;
+      const r = { id: n.id, naam: n.naam, soort: n.soort, websites: n.websites.join(', '), telefoon: n.telefoons.join(', '), email: n.mails.join(', '), vermeld_op: n.vermeldOp.slice(0, 6).join(' | '), paginas: n.paginas, controle: n.controle, gecontroleerd: '', samenvoegen: '', meetellen: 'ja', sinds: inv.vandaag || vandaag() };
+      ondernemers.push(r); nieuwe.push(r);
+    }
+    // Koppelingen: oude regels blijven (ook van verdwenen pagina's en handmatige), nieuwe komen erbij.
+    const koppelingen = [];
+    const kopGezien = new Set();
+    for (const k of oudeKop) { const id = eindId(k.id); const s = k.sleutel + '>' + id; if (kopGezien.has(s)) continue; kopGezien.add(s); koppelingen.push({ sleutel: k.sleutel, id, handmatig: k.handmatig }); }
+    for (const k of reg.koppelingen) { const s = k.sleutel + '>' + k.id; if (kopGezien.has(s)) continue; kopGezien.add(s); koppelingen.push({ sleutel: k.sleutel, id: k.id, handmatig: '' }); }
+    const index = maakIndex(koppelingen, reg.paginaOndernemers, reg.perLink);
+
+    // Per pagina: de plek van elke link en de publicatiedatum.
+    const urlVanId = new Map(links.map((l) => [l.id, urlVan(l)]));
+    const paginas = new Map();
+    let zonderStructuur = 0;
+    for (const p of inv.paginas || []) {
+      if (!p) continue;
+      const o = reg.ontleed.get(String(p.cms_item_id)) || paginaLinks(p, urlVanId);
+      if (!o || !o.vers) zonderStructuur++;
+      let d = plat(p.gepubliceerd);
+      if (!d && typeof p.structuur === 'string' && p.structuur) { try { d = plat(JSON.parse(p.structuur).d); } catch (e) { d = ''; } }
+      paginas.set(String(p.cms_item_id), { plek: plekkenVan(o), gepubliceerd: datumVan(d), aantal: o ? o.links.length : 0 });
+    }
+    const naamVan = new Map(ondernemers.map((o) => [o.id, o.naam]));
+
+    // Alle plaatsingen (ook verlopen): app, pagina, bron, plek, soort link, ondernemer en campagne.
+    const plaatsingen = [];
+    const telP = { totaal: 0, actief: 0, toegewezen: 0, nieuwtjes: 0, vermelding: 0, overig: 0, wees: 0 };
+    for (const l of links) {
+      const url = urlVan(l);
+      const r = wijsToe({ id: l.id, url, rubriek: l.rubriek, cms_item_id: l.cms_item_id }, index, overig);
+      const pg = paginas.get(String(l.cms_item_id));
+      const c = campagneVan(String(l.doel_url || url));
+      const actief = l.actief === true || l.actief === 'true';
+      const opPagina = !!(pg && pg.plek.has(l.id));
+      const kanaal = l.soort === 'bellen' ? 'bellen' : l.soort === 'mailen' ? 'mailen' : kanaalVan(ontleedHref(url));
+      telP.totaal++; if (actief) telP.actief++; if (r.id) telP.toegewezen++; telP[r.bron]++;
+      if (actief && pg && pg.aantal > 0 && !opPagina) telP.wees++;
+      plaatsingen.push({
+        link_id: l.id, app: inv.app || '', cms_item_id: String(l.cms_item_id || ''), rubriek: plat(l.rubriek), pagina: plat(l.pagina_titel), bron: r.bron,
+        plek: pg && pg.plek.get(l.id) ? pg.plek.get(l.id) : (c.medium.toLowerCase() === 'banner' ? 'Banner' : ''), kanaal,
+        ondernemer_id: r.id || '', ondernemer: r.id ? naamVan.get(r.id) || '' : '', campagne: [c.campagne, c.inhoud].filter(Boolean).join(' / '),
+        bestemming: url.replace(/[?&]utm_[^#]*$/i, ''), gepubliceerd: pg ? pg.gepubliceerd : '', actief: actief ? 'ja' : 'nee', op_pagina: opPagina ? 'ja' : (pg && pg.aantal > 0 ? 'nee' : ''),
+        sinds: String(l.aangemaakt || '').slice(0, 10), toelichting: r.id ? r.wijze : r.reden,
+      });
+    }
+
+    const doelVan = new Map(links.map((l) => [l.id, String(l.doel_url || '')]));
+    const stats = inv.stats ? inv.stats.map((x) => ({ ...x, doel_url: x.doel_url || doelVan.get(x.link_id) || '' })) : null;
+    const telling = stats ? weekTelling({ week: inv.week, stats, dagen: inv.dagen, index, ondernemers, paginas, overig, test_meetellen: inv.test_meetellen, verdacht_min: inv.verdacht_min, verdacht_factor: inv.verdacht_factor }) : null;
+    const teControleren = ondernemers.filter((o) => o.controle && !/^(ja|j|x|ok)$/i.test(o.gecontroleerd) && !o.samenvoegen);
+    return {
+      app: inv.app || '', week: inv.week || '', ondernemers, nieuwe, koppelingen, plaatsingen, telling,
+      register: { ondernemers: ondernemers.length, nieuw: nieuwe.length, koppelingen: koppelingen.length, te_controleren: teControleren.length, paginas: paginas.size, zonder_structuur: zonderStructuur, plaatsingen: telP },
+    };
+  }
+
   return {
     ent, plat, normNaam, ontleedHref, kanaalVan, eigenHost, isKaart, campagneVan, ontleedPagina, isHoofdletterNaam,
     bronVan, mooieNaam, namenLijken, sleutelsVan, structuurVan, paginaLinks, vermeldingenVan, bouwRegister, maakIndex, wijsToe, OVERIG_STANDAARD,
-    hostLijktOp, plekkenVan, weekTelling, weekGrenzen, weekVan, vorigeWeek, KANALEN,
+    hostLijktOp, plekkenVan, weekTelling, maakRapport, datumVan, weekGrenzen, weekVan, vorigeWeek, KANALEN,
   };
 })();
 
