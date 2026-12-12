@@ -53,8 +53,10 @@ return [{ json: {
 const bladLezen = node({ type: 'n8n-nodes-base.httpRequest', version: 4.2, config: { name: 'Blad lezen', parameters: { method: 'GET', url: '={{ $json.leesUrl }}', authentication: 'predefinedCredentialType', nodeCredentialType: 'googleSheetsOAuth2Api', options: { timeout: 60000 } } } });
 const kliksPerLink = node({ type: 'n8n-nodes-base.httpRequest', version: 4.2, config: { name: 'Kliks per link', parameters: { method: 'GET', url: "={{ $('Instellingen').first().json.statsUrl }}", authentication: 'genericCredentialType', genericAuthType: 'httpHeaderAuth', options: { timeout: 60000 } } } });
 const kliksPerDag = node({ type: 'n8n-nodes-base.httpRequest', version: 4.2, config: { name: 'Kliks per dag', parameters: { method: 'GET', url: "={{ $('Instellingen').first().json.dagenUrl }}", authentication: 'genericCredentialType', genericAuthType: 'httpHeaderAuth', options: { timeout: 60000 } } } });
-const linkpaginas = node({ type: 'n8n-nodes-base.code', version: 2, config: { name: 'Linkpaginas', parameters: { mode: 'runOnceForAllItems', language: 'javaScript', jsCode: `return $('Instellingen').first().json.linkUrls.map((url) => ({ json: { url } }));` } } });
-const linksOphalen = node({ type: 'n8n-nodes-base.httpRequest', version: 4.2, config: { name: 'Links ophalen', parameters: { method: 'GET', url: '={{ $json.url }}', authentication: 'genericCredentialType', genericAuthType: 'httpHeaderAuth', options: { timeout: 60000, batching: { batch: { batchSize: 4, batchInterval: 300 } } } } } });
+const linkpaginas = node({ type: 'n8n-nodes-base.code', version: 2, config: { name: 'Linkpaginas', parameters: { mode: 'runOnceForAllItems', language: 'javaScript', jsCode: `const c = $('Instellingen').first().json;
+const basis = c.statsUrl.split('/api/')[0];
+return [{ json: { url: basis + '/api/links?app=' + c.app + '&limit=1' } }, { json: { url: basis + '/api/export/links' } }];` } } });
+const linksOphalen = node({ type: 'n8n-nodes-base.httpRequest', version: 4.2, config: { name: 'Links ophalen', parameters: { method: 'GET', url: '={{ $json.url }}', authentication: 'genericCredentialType', genericAuthType: 'httpHeaderAuth', options: { timeout: 120000, batching: { batch: { batchSize: 1, batchInterval: 200 } }, response: { response: { responseFormat: 'text', outputPropertyName: 'data' } } } } } });
 const structuur = node({ type: 'n8n-nodes-base.dataTable', version: 1.1, config: { name: 'Structuur', parameters: { resource: 'row', operation: 'get', dataTableId: { __rl: true, mode: 'id', value: 'KLsdrA6TdGMTTZwK' }, matchType: 'allConditions', filters: { conditions: [{ keyName: 'app', condition: 'eq', keyValue: "={{ $('Instellingen').first().json.app }}" }] }, returnAll: true } } });
 const samenstellen = node({ type: 'n8n-nodes-base.code', version: 2, config: { name: 'Samenstellen', parameters: { mode: 'runOnceForAllItems', language: 'javaScript', jsCode: `const c = $('Instellingen').first().json;
 const vr = $('Blad lezen').first().json.valueRanges || [];
@@ -66,15 +68,46 @@ const vanaf = inst.get('bruikbaar vanaf week') || '';
 if (vanaf && c.week < vanaf) throw new Error('Week ' + c.week + ' ligt voor de eerste bruikbare week (' + vanaf + ') van ' + c.appnaam + '. Er is niets geschreven.');
 const ondernemers = waarden(1).filter((r) => tekst(r[0]).trim()).map((r) => ({ id: tekst(r[0]), naam: tekst(r[1]), soort: tekst(r[2]), websites: tekst(r[3]), telefoon: tekst(r[4]), email: tekst(r[5]), vermeld_op: tekst(r[6]), paginas: r[7], controle: tekst(r[8]), gecontroleerd: tekst(r[9]), samenvoegen: tekst(r[10]), meetellen: tekst(r[11]), sinds: tekst(r[12]) }));
 const koppelingen = waarden(2).filter((r) => tekst(r[0]).trim()).map((r) => ({ sleutel: tekst(r[0]), id: tekst(r[1]), handmatig: tekst(r[2]) }));
-const links = [];
-let totaal = 0;
-for (const it of $('Links ophalen').all()) {
-  const j = it.json || {};
-  totaal = Math.max(totaal, Number(j.totaal) || 0);
-  for (const l of j.links || []) if (l && l.app === c.app) links.push(l);
+const NL = String.fromCharCode(10);
+function csv(tekst) {
+  const rijen = [];
+  let rij = [];
+  let veld = '';
+  let q = false;
+  for (let i = 0; i < tekst.length; i++) {
+    const ch = tekst[i];
+    if (q) {
+      if (ch === '"') { if (tekst[i + 1] === '"') { veld += '"'; i++; } else q = false; }
+      else veld += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ',') { rij.push(veld); veld = ''; }
+    else if (ch === NL) { rij.push(veld); rijen.push(rij); rij = []; veld = ''; }
+    else veld += ch;
+  }
+  if (veld !== '' || rij.length) { rij.push(veld); rijen.push(rij); }
+  return rijen;
 }
-if (!totaal || links.length < totaal) throw new Error('Niet alle links opgehaald: ' + links.length + ' van ' + totaal + '. Er is niets geschreven.');
-const paginas = $('Structuur').all().map((it) => it.json).filter((p) => p && p.app === c.app).map((p) => ({ cms_item_id: String(p.cms_item_id), rubriek: p.rubriek || '', titel: p.titel || '', structuur: p.structuur || '', gepubliceerd: p.gepubliceerd || '' }));
+const perId = new Map();
+let totaal = 0;
+let lijst = false;
+for (const it of $('Links ophalen').all()) {
+  const d = tekst(it.json && it.json.data).trim();
+  if (!d) continue;
+  if (d[0] === '{') { totaal = Math.max(totaal, Number(JSON.parse(d).totaal) || 0); continue; }
+  const rijen = csv(d);
+  const kop = rijen.shift() || [];
+  const k = (naam) => kop.indexOf(naam);
+  const ki = { id: k('id'), app: k('app'), soort: k('soort'), cms: k('cms_item_id'), rubriek: k('rubriek'), titel: k('pagina_titel'), label: k('label'), oud: k('oorspronkelijke_url'), doel: k('doel_url'), actief: k('actief'), sinds: k('aangemaakt') };
+  if (ki.id < 0 || ki.app < 0 || ki.cms < 0 || ki.doel < 0 || ki.actief < 0) throw new Error('De linklijst van de tracker heeft een onbekende opmaak (kolommen: ' + kop.join(', ').slice(0, 200) + '). Er is niets geschreven.');
+  lijst = true;
+  for (const r of rijen) {
+    if (r[ki.app] !== c.app || !r[ki.id]) continue;
+    perId.set(r[ki.id], { id: r[ki.id], app: r[ki.app], soort: r[ki.soort] || '', cms_item_id: r[ki.cms] || '', rubriek: r[ki.rubriek] || '', pagina_titel: r[ki.titel] || '', label: r[ki.label] || '', oorspronkelijke_url: r[ki.oud] || '', doel_url: r[ki.doel] || '', actief: r[ki.actief] === 'true', aangemaakt: r[ki.sinds] || '' });
+  }
+}
+const links = Array.from(perId.values());
+if (!lijst || !totaal || links.length < totaal) throw new Error('Niet alle links opgehaald: ' + links.length + ' van ' + totaal + '. Er is niets geschreven.');
+const paginas = $('Structuur').all().map((it) => it.json).filter((p) => p && p.app === c.app).map((p) => ({ cms_item_id: String(p.cms_item_id), rubriek: p.rubriek || '', titel: p.titel || '', structuur: p.structuur || '', gepubliceerd: p.gepubliceerd || '', status: p.status || '', meetbaar: Number(p.meetbaar) || 0, los: Number(p.los) || 0, ongemeten_sinds: p.ongemeten_sinds || '', hersteld_op: p.hersteld_op || '' }));
 const stats = ($('Kliks per link').first().json.rijen || []).filter((s) => !s.app || s.app === c.app);
 const dagen = $('Kliks per dag').first().json.rijen || [];
 return [{ json: { actie: 'rapport', invoer: { app: c.app, prefix: c.prefix, week: c.week, vandaag: c.vandaag, paginas, links, stats, dagen, bestaand: { ondernemers, koppelingen }, test_meetellen: /^(ja|j|true|1)$/i.test(inst.get("testpagina's meetellen") || '') } } }];` } } });
@@ -89,8 +122,8 @@ const vr = $('Blad lezen').first().json.valueRanges || [];
 const oud = (i) => (vr[i] && vr[i].values) || [];
 const BRON = { nieuwtjes: 'Nieuwtjes', vermelding: 'Gewone vermelding', overig: 'Overige plaatsing', test: 'Testpagina' };
 const KANAAL = { website: 'Website', social: 'Social media', bellen: 'Bellen', mailen: 'Mailen', whatsapp: 'WhatsApp', route: 'Route' };
-const serie = (d) => { const m = /^(\\d{4})-(\\d{2})-(\\d{2})/.exec(String(d || '')); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000 + 25569 : ''; };
-const nl = (d) => { const m = /^(\\d{4})-(\\d{2})-(\\d{2})/.exec(String(d || '')); return m ? Number(m[3]) + '-' + Number(m[2]) : String(d || ''); };
+const serie = (d) => { const m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})/.exec(String(d || '')); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000 + 25569 : ''; };
+const nl = (d) => { const m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})/.exec(String(d || '')); return m ? Number(m[3]) + '-' + Number(m[2]) : String(d || ''); };
 const cel = (v) => (v === undefined || v === null ? '' : v);
 const vul = (rij, n) => { const u = []; for (let i = 0; i < n; i++) u.push(cel(rij[i])); return u; };
 const naamVan = new Map(r.ondernemers.map((o) => [String(o.id), String(o.naam || '')]));
@@ -101,9 +134,26 @@ const weken = oud(5).filter((w) => String(cel(w[0])).trim()).map((w) => vul(w, 1
 const bestaand = weken.find((w) => w[0] === c.week);
 const vorigeWeek = weken.find((w) => w[0] === c.vorige);
 const verdacht = (k.verdacht || []).map((d) => d.dag);
-const volledig = verdacht.length === 0;
+const DEKKING_MIN_PAGINAS = 5;
+const DEKKING_MIN_DEEL = 0.02;
+const pg = ($('Samenstellen').first().json.invoer || {}).paginas || [];
+const metLinks = pg.filter((p) => p.meetbaar > 0).length;
+const nietOmgezet = pg.filter((p) => p.status === 'niet_omgezet');
+const zonderMeting = pg.filter((p) => p.status !== 'niet_omgezet' && p.ongemeten_sinds && p.ongemeten_sinds <= c.tot && (!p.hersteld_op || p.hersteld_op >= c.van));
+const perRubriek = new Map();
+for (const p of zonderMeting) perRubriek.set(p.rubriek || 'onbekend', (perRubriek.get(p.rubriek || 'onbekend') || 0) + 1);
+const rubriekTop = Array.from(perRubriek).sort((a, b) => b[1] - a[1]).slice(0, 3).map((x) => x[0] + ' ' + x[1]).join(', ');
+const deelsLos = pg.filter((p) => p.status === 'klaar' && p.los > 0 && p.los < p.meetbaar);
+const verdwenen = pg.filter((p) => p.status === 'verdwenen').length;
+const geenToegang = pg.filter((p) => p.status === 'geen_toegang').length;
+const nietGelezen = pg.filter((p) => !p.structuur && p.status !== 'verdwenen' && p.status !== 'geen_toegang').length;
+const dekkingLaag = zonderMeting.length >= DEKKING_MIN_PAGINAS && zonderMeting.length >= DEKKING_MIN_DEEL * Math.max(1, metLinks);
+const volledig = verdacht.length === 0 && !dekkingLaag;
 const vergelijkbaar = volledig && !!vorigeWeek && vorigeWeek[5] === 'ja';
-const opmerking = volledig ? '' : 'Let op: ongewoon veel kliks op ' + verdacht.map(nl).join(' en ') + ' (waarschijnlijk automatisch verkeer). De cijfers van deze week zijn minder betrouwbaar.';
+const opmerkingen = [];
+if (verdacht.length) opmerkingen.push('Let op: ongewoon veel kliks op ' + verdacht.map(nl).join(' en ') + ' (waarschijnlijk automatisch verkeer). De cijfers van deze week zijn minder betrouwbaar.');
+if (dekkingLaag) opmerkingen.push('Let op: ' + zonderMeting.length + " pagina's hadden deze week (deels) geen meetlinks (" + rubriekTop + '). Kliks daar zijn niet geteld.');
+const opmerking = opmerkingen.join(' ');
 
 const vorige = oud(3).filter((x) => x[0] === c.vorige);
 const vorigTotaal = new Map(vorige.map((x) => [String(x[1]), Number(x[6]) || 0]));
@@ -134,9 +184,17 @@ const mc = [
   ['Totaal', "Testpagina's", '', k.test, '', ''],
   ['Register', 'Ondernemers in het register', '', reg.ondernemers, '', ''],
   ['Register', 'Koppelingen om na te kijken (kolom controle in Ondernemers)', '', reg.te_controleren, '', ''],
-  ['Register', "Pagina's zonder paginastructuur", '', reg.zonder_structuur, '', ''],
-  ['Register', 'Actieve meetlinks die niet meer op hun pagina staan', '', reg.plaatsingen.wees, '', ''],
+  ['Register', 'Oude meetlinks van eerdere paginaversies (geen meetgat)', '', reg.plaatsingen.wees, '', ''],
+  ['Dekking', "Pagina's met meetbare links", '', metLinks, '', ''],
+  ['Dekking', "Pagina's die deze week (deels) geen meetlinks hadden", '', zonderMeting.length, rubriekTop, ''],
+  ['Dekking', "Pagina's waar de verwerking geen meetlinks kan plaatsen", '', nietOmgezet.length, '', ''],
+  ['Dekking', "Pagina's met enkele links zonder meetadres", '', deelsLos.length, deelsLos.reduce((n, p) => n + p.los, 0) + ' links', ''],
+  ['Dekking', "Adrespagina's die de controle niet kan lezen (alleen op bestemming toegewezen)", '', geenToegang, '', ''],
+  ['Dekking', "Pagina's die niet meer in het CMS staan (geschiedenis blijft)", '', verdwenen, '', ''],
+  ['Dekking', "Pagina's die nog niet gelezen zijn", '', nietGelezen, '', ''],
 ];
+for (const p of nietOmgezet.slice(0, 100)) mc.push(['Pagina zonder meetlinks', p.titel, p.rubriek, p.meetbaar, 'de verwerking kan hier geen meetlinks plaatsen', p.cms_item_id]);
+for (const p of zonderMeting.slice().sort((a, b) => b.meetbaar - a.meetbaar).slice(0, 300)) mc.push(['Pagina zonder meetlinks', p.titel, p.rubriek, p.meetbaar, 'geen meetlinks sinds ' + p.ongemeten_sinds + (p.hersteld_op ? ', hersteld op ' + p.hersteld_op : ', nog niet hersteld'), p.cms_item_id]);
 for (const d of k.verdacht || []) mc.push(['Verdachte dag', d.dag, '', d.geldig, d.geldig + ' kliks bij ' + d.uniek + ' bezoekers', '']);
 for (const l of k.los || []) mc.push(['Niet toegewezen', l.bestemming, BRON[l.bron] || l.bron, l.kliks, l.reden, l.links]);
 const meetcontrole = andere(6, 7).concat(mc.map((x) => [c.week].concat(x))).sort(opWeek);
@@ -169,11 +227,14 @@ for (let i = 0; i < pl.length; i += 2500) opdracht([{ range: bereik('Plaatsingen
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const gaten = [];
-if (!volledig) gaten.push(esc(opmerking));
+if (verdacht.length) gaten.push(esc(opmerkingen[0]));
 if (k.niet_toegewezen > 0) gaten.push(k.niet_toegewezen + ' kliks horen niet bij een ondernemer' + ((k.los || []).length ? ' (meeste: ' + k.los.slice(0, 3).map((l) => esc(l.bestemming) + ' ' + l.kliks).join(', ') + ')' : '') + '.');
 if (k.test > 0) gaten.push(k.test + " kliks op testpagina's tellen niet mee.");
-if (reg.zonder_structuur > 0) gaten.push(reg.zonder_structuur + " pagina's hebben nog geen paginastructuur; links daarop zijn alleen op bestemming toegewezen.");
-if (reg.plaatsingen.wees > 0) gaten.push(reg.plaatsingen.wees + ' actieve meetlinks staan niet meer op hun pagina.');
+if (zonderMeting.length > 0) gaten.push((dekkingLaag ? 'Let op: ' : '') + zonderMeting.length + " pagina's hadden deze week (deels) geen meetlinks" + (rubriekTop ? ' (' + esc(rubriekTop) + ')' : '') + '. Kliks daar zijn niet geteld; de pagina' + "'s staan in het tabblad Meetcontrole.");
+if (nietOmgezet.length > 0) gaten.push(nietOmgezet.length + " pagina's hebben links waar de verwerking geen meetadres op kan zetten (tabblad Meetcontrole).");
+if (deelsLos.length > 0) gaten.push(deelsLos.length + " pagina's hebben enkele links zonder meetadres (" + deelsLos.reduce((n, p) => n + p.los, 0) + ' links).');
+if (geenToegang > 0) gaten.push(geenToegang + " adrespagina's kan de controle niet lezen; kliks daar zijn alleen op bestemming toegewezen.");
+if (nietGelezen > 0) gaten.push(nietGelezen + " pagina's zijn nog niet gelezen; links daarop zijn alleen op bestemming toegewezen.");
 if (reg.te_controleren > 0) gaten.push(reg.te_controleren + ' koppelingen van ondernemers zijn nog niet nagekeken (tabblad Ondernemers, kolom controle).');
 if (!vergelijkbaar) gaten.push('Geen verschil met de week ervoor getoond: die week is niet vergelijkbaar.');
 const top = t.rijen.slice(0, 5).map((x) => '<li>' + esc(x.naam) + ': ' + x.totaal + ' (Nieuwtjes ' + x.nieuwtjes + ', gewone vermeldingen ' + x.vermelding + (x.overig ? ', overig ' + x.overig : '') + ')</li>').join('');
@@ -187,6 +248,7 @@ uit.unshift({ json: {
   schrijf: false, app: c.app, appnaam: c.appnaam, week: c.week, label: c.label, proef: c.proef, herstel: !!bestaand,
   mailen: c.mail && !c.proef && !alGemaild, al_gemaild: alGemaild, onderwerp: 'Klikrapport ' + c.appnaam + ' · ' + c.label, html,
   volledig, vergelijkbaar, opmerking, controle: { totaal: k.totaal, bots: k.bots, dubbel: k.dubbel, niet_doorgestuurd: k.niet_doorgestuurd, geldig: k.geldig, toegewezen: k.toegewezen, niet_toegewezen: k.niet_toegewezen, niet_meegeteld: k.niet_meegeteld, test: k.test, nieuwtjes: k.nieuwtjes, vermelding: k.vermelding, overig: k.overig, verdacht, klopt: k.klopt },
+  dekking: { met_links: metLinks, zonder_meting: zonderMeting.length, per_rubriek: rubriekTop, niet_omgezet: nietOmgezet.length, deels: deelsLos.length, geen_toegang: geenToegang, verdwenen, niet_gelezen: nietGelezen, laag: dekkingLaag },
   register: reg, rijen: { ondernemers: ondernemers.length, koppelingen: koppelingen.length, weekdata: weekRijen.length, kliks: t.plaatsingen.length, plaatsingen: plaatsingen.length, meetcontrole: mc.length },
   top: t.rijen.slice(0, 8).map((x) => x.naam + ': ' + x.totaal + ' (N ' + x.nieuwtjes + ', V ' + x.vermelding + ', O ' + x.overig + ')'),
   weken: { valueInputOption: 'RAW', data: [{ range: 'Weken!A2', values: blok('Weken', wekenNieuw, oud(5).length, 17) }] },
