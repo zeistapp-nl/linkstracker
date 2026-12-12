@@ -99,7 +99,7 @@ export function registreerApi(app: FastifyInstance, pool: Pool, cache: Cache, wa
               count(*) OVER()::int AS totaal_aantal
          FROM links l JOIN apps a ON a.id = l.app_id
         WHERE ${waar.join(' AND ')}
-        ORDER BY l.aangemaakt DESC LIMIT ${limit} OFFSET ${offset}`,
+        ORDER BY l.aangemaakt DESC, l.id LIMIT ${limit} OFFSET ${offset}`,
       params,
     );
     return { totaal: rows[0]?.totaal_aantal ?? 0, limit, offset, links: rows.map(({ totaal_aantal, ...r }) => (cache.publiekDomein ? { ...r, redirect_url: `https://${cache.publiekDomein}/r/${r.id}` } : r)) };
