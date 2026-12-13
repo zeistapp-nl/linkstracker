@@ -46,7 +46,7 @@ Zichtbaar: `Weekrapport ondernemers` en `Overzicht ondernemer` (met pdf-link). V
 | Oudere wijziging (tot 14 dagen) | 24 uur (controle 04:25) |
 | Structuur bijwerken na verwerking | 10 tot 20 minuten |
 | Dagelijkse herstelcontrole Nieuwtjes | 04:00, kijkt 26 uur terug |
-| Herstelcontrole alle pagina's | elke pagina minstens één keer per 20 uur |
+| Herstelcontrole alle pagina's | elke pagina ongeveer één keer per dag (20 tot 25 uur) |
 
 ## Herstelrun of proefrun
 
@@ -66,7 +66,7 @@ De rapportworkflow haalt alle links in één keer op via `/api/export/links` (va
 De workflow "Paginastructuur bijhouden" draait elke 10 minuten en leest hoogstens 250 pagina's per ronde:
 
 1. **Nieuw of net verwerkt** (`aantal = -1`): pagina's die de verwerking heeft aangeraakt of die nieuw gepubliceerd zijn.
-2. **Herstelcontrole**: elke pagina die langer dan 20 uur niet gelezen is (node "Lang niet gecontroleerd"). Zo wordt elke pagina van beide apps minstens één keer per dag opnieuw bekeken.
+2. **Herstelcontrole**: pagina's die langer dan 20 uur niet gelezen zijn (node "Lang niet gecontroleerd", hoogstens 100 per ronde). Zo wordt elke pagina van beide apps ongeveer één keer per dag opnieuw bekeken, gespreid over de dag.
 
 | Kolom | Betekenis |
 |---|---|
@@ -81,6 +81,7 @@ Regels:
 
 - Een mislukte leesactie laat de vorige structuur staan. Na vijf pogingen krijgt een nooit gelezen pagina `aantal = -2`.
 - Handmatige trigger **"Herstel nu"** zet alle mislukte pagina's terug op "nog lezen".
+- Het meetadres van een bel- of maillink staat in het attribuut `ping`. Wordt een pagina na de verwerking opnieuw opgeslagen via het CMS of de Pagina Wizard, dan kan dat attribuut wegvallen terwijl de weblinks hun meetadres houden. De controle telt zulke links in `los`.
 - `CONTACT_METEN` in de node "Naar kern" volgt de instelling per app: bij `true` horen ook bel- en maillinks een meetadres te hebben. Gaat bellen en mailen meten aan voor GooiseMerenApp, zet dan `gooisemeren: true`.
 - **Opnieuw aanbieden staat uit** (`AANBIEDEN = false` in de node "Rijen"). Met `true` zet de controle pagina's zonder meetlinks, en gewijzigde pagina's met nieuwe links zonder meetadres, één keer per paginaversie terug in de wachtrij van de verwerking (hoogstens 60 per ronde). Die herschrijft dan de live pagina. Alleen aanzetten na akkoord van Martijn.
 
