@@ -1,8 +1,8 @@
 // Legt per gelezen pagina de structuur vast. Een mislukte leesactie laat de vorige structuur staan.
 // status niet_omgezet = aangeboden aan de verwerking, maar die plaatste geen meetlinks (bijvoorbeeld alleen uitgezonderde adressen).
 // aantal: -1 = lezen, -2 = lezen mislukt (elke nacht opnieuw), -3 = pagina bestaat niet meer, -4 = geen toegang, 0 of meer = aantal links.
-// AANBIEDEN = true laat de bestaande verwerking pagina's zonder meetlinks opnieuw herschrijven (live pagina's). Alleen aanzetten na akkoord van Martijn.
-const AANBIEDEN = false;
+// AANBIEDEN = true laat de bestaande verwerking pagina's zonder meetlinks opnieuw herschrijven (live pagina's). Aan sinds 13-12-2026, akkoord Martijn.
+const AANBIEDEN = true;
 const MAX_AANBIEDEN = 60;
 const MAX_POGINGEN = 5;
 const inv = $('Naar kern').all();
@@ -50,8 +50,9 @@ return $input.all().map((x, i) => {
   rij.sha = sha;
   rij.gepubliceerd = v.invoer.publicatiedatum;
   rij.status = live ? 'klaar' : 'niet_live';
-  // Al aangeboden voor deze paginaversie en na twee uur nog steeds geen meetlinks: de verwerking kan hier niets plaatsen.
-  if (zonder && sha && oud.aangeboden_sha === sha && oud.aangeboden_op && Date.parse(nu) - Date.parse(oud.aangeboden_op) >= 2 * 3600 * 1000) rij.status = 'niet_omgezet';
+  // Al aangeboden voor deze paginaversie en na twee dagen nog steeds geen meetlinks: de verwerking kan hier niets plaatsen.
+  // Twee dagen, omdat de wachtrij van de verwerking rond de zondagse hercontrole ruim een dag achter kan lopen.
+  if (zonder && sha && oud.aangeboden_sha === sha && oud.aangeboden_op && Date.parse(nu) - Date.parse(oud.aangeboden_op) >= 48 * 3600 * 1000) rij.status = 'niet_omgezet';
   rij.reden = '';
   rij.meetbaar = meetbaar;
   rij.los = los;
