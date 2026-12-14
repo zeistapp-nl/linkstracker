@@ -1,0 +1,3 @@
+// Rij voor de wachtrijtabel. De status is 'fout' met de tekst 'Verwerking afgebroken' tot de verwerking hieronder klaar is:
+// zo pakt de gewone wachtrij de pagina niet tegelijk op, en blijft de verwerking onverhoopt steken, dan probeert de nachtronde het vanzelf opnieuw.
+return $input.all().map((i) => { const k = i.json; return { json: { sleutel: k.sleutel, app: k.app, rubriek: 'Nieuwtjes', cms_item_id: String(k.cms_item_id), titel: k.titel, status: 'fout', ondernemer_koppelen: false, gewijzigd: 0, links: '', fout: 'Verwerking afgebroken: directe verwerking van dit Nieuwtje is niet afgerond', html_voor: '', sha_voor: '', sha_na: '', bijgewerkt: $now.toISO() } }; });

@@ -13,6 +13,7 @@ Elke maandag 07:00 (Nederlandse tijd) per app één weekrapport: kliks per onder
 | Paginastructuur bijhouden | n8n `5NAa3GTFL3gAOhqy` | Houdt per CMS-pagina bij welke meetlinks en banners erop staan en controleert dagelijks elke pagina (tabel `linktracking_structuur`). Broncode van de Code-nodes: `structuur/*.js` |
 | Eén app en week (subworkflow) | n8n `wsMyAzA4AUS3wdV5` | Rekent één app en één week uit en schrijft naar het werkblad van die app |
 | Maandag 07:00 | n8n `6T9PCaOsL2sC1hbZ` | Start beide apps voor de vorige week; ook de handmatige herstel- of proefrun |
+| Nieuwtjes direct verwerken | n8n `BWVSC9SIfyo6cfJ1` | Geeft nieuwe Nieuwtjes van beide apps binnen circa 5 minuten meetlinks. Broncode van de Code-nodes: `nieuwtjes/*.js`, bouwen met `node nieuwtjes/bouw-nieuwtjes.cjs` |
 
 ## Werkbladen
 
@@ -41,12 +42,29 @@ Zichtbaar: `Weekrapport ondernemers` en `Overzicht ondernemer` (met pdf-link). V
 
 | Situatie | Uiterlijk verwerkt |
 |---|---|
-| Nieuw Nieuwtje | circa 70 minuten overdag |
+| Nieuw Nieuwtje | circa 5 minuten tussen 06:00 en 24:00 (directe route, zie hieronder). Vangnet: de uurronde (07:10 tot 22:10, daarna de wachtrij: circa 70 minuten) en de nachtronde |
 | Gewijzigd binnen 48 uur na publicatie | circa 70 tot 90 minuten (controle elk uur om :25, 07 tot 22 uur) |
 | Oudere wijziging (tot 14 dagen) | 24 uur (controle 04:25) |
 | Structuur bijwerken na verwerking | 10 tot 20 minuten |
 | Dagelijkse herstelcontrole Nieuwtjes | 04:00, kijkt 26 uur terug |
 | Herstelcontrole alle pagina's | elke pagina ongeveer één keer per dag (20 tot 25 uur) |
+
+## Nieuwtjes direct verwerken
+
+Workflow `BWVSC9SIfyo6cfJ1`, elke 5 minuten van 06:03 tot 23:58 (minuten :03, :08, ...: zo valt een ronde nooit samen met de wachtrij op :20 en :50, de uurronde op :10 of de foutenlijst op :07).
+
+1. Leest lijstpagina 1 van Nieuwtjes van beide apps (twee CMS-verzoeken per ronde).
+2. Kandidaat is elk zichtbaar bericht dat korter dan 3 uur geleden is gepubliceerd. Vaste (sticky) pagina's, concepten, ingeplande berichten en testpagina's doen niet mee.
+3. Zoekt elke kandidaat op in `linktracking_migratie`. Bestaat de rij al, dan gebeurt er niets (ook niet bij `wachtend`: dan is de wachtrij aan zet).
+4. Nieuw bericht: rij toevoegen en meteen de subworkflow voor één pagina (`6reP2sta5W8X18O6`) aanroepen, met bellen en mailen meten aan.
+
+- **Status tijdens het verwerken.** De nieuwe rij krijgt status `fout` met de tekst `Verwerking afgebroken: ...`; de subworkflow overschrijft dat met het echte resultaat. Zo pakt de wachtrij de pagina niet tegelijk op. Blijft de verwerking steken, dan staat de pagina op de foutenlijst als "Afgebroken" en zet de nachtronde haar terug in de wachtrij.
+- **Opnieuw proberen.** Mislukt de directe verwerking (bijvoorbeeld een 429 of 502 van het CMS), dan probeert deze workflow het opnieuw: hooguit eens per 10 minuten en tot 60 minuten na publicatie. Fouten in de controle na opslaan worden nooit automatisch herhaald.
+- **Lijst niet leesbaar.** De ronde slaat die app over en geeft geen foutmelding; de uurronde en de nachtronde melden een blijvende storing wel.
+- **Wat blijft.** De eerste minuten na publicatie (tot de eerstvolgende ronde) hebben de links nog geen meetadres. Dat verdwijnt pas als de links al vóór publicatie worden omgezet, en dat kan nu niet: de verwerking slaat pagina's over die nog niet live staan.
+- **Kosten.** 216 runs per dag, ruim 6.500 per maand. Is de n8n-bundel krap, zet het schema dan op elke 10 minuten (`3-53/10 6-23 * * *`).
+- **Proefstand.** `PROEF = true` in de node Beslissen toont alleen wat er zou gebeuren. `node nieuwtjes/bouw-nieuwtjes.cjs --proef` bouwt die variant.
+- De workflow "Nieuwtjes elk uur in de wachtrij" (`IulAHRRBzfSUus4p`) is niet gewijzigd en blijft als vangnet draaien.
 
 ## Herstelrun of proefrun
 
